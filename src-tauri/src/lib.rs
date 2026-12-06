@@ -500,6 +500,12 @@ fn render_state() -> serde_json::Value {
     pipeline::state()
 }
 
+/// 界面点「刷新」时让正在运行的会话立刻重试接管 USB（平时是 0.8–8s 自动重试）。
+#[tauri::command]
+fn usb_retry_now() {
+    pipeline::retry_usb_now();
+}
+
 /// 定向取消某个启动请求（只命中 requestId 完全相同的会话；重复调用幂等）。
 #[tauri::command]
 fn render_cancel(request_id: String) -> Result<serde_json::Value, String> {
@@ -988,6 +994,7 @@ pub fn run() {
             render_stop,
             render_release,
             render_state,
+            usb_retry_now,
             render_cancel,
             list_themes,
             link_state,

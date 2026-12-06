@@ -69,6 +69,10 @@ const devices = computed(() => snap.value?.devices ?? []);
 /// 已屏蔽列表（后端随快照给出）：设备名 = 同型号全部；`名字@短指纹` = 单只
 const blockedKeys = computed(() => snap.value?.blocked ?? []);
 const blockedOpen = ref(false);
+/// 屏蔽/取消屏蔽进行中：按钮转圈，避免用户以为没点到而重复触发。
+const blockBusy = ref(false);
+/// 正在取消屏蔽的那一条（只给它转圈）
+const unblockingKey = ref("");
 
 /// 轮询间隔文案由后端给，不在前端写死秒数。
 
@@ -196,8 +200,7 @@ function stateInfo(r: Reading): { tone: "ok" | "warn" | "bad" | "idle"; icon: st
   if (!r.supported) return { tone: "idle", icon: "line-md:question-circle", text: "协议未匹配" };
   switch (r.state) {
     case "live":
-      // 退避期间复用的旧读数会带 stale，但设备本身还是在线
-      if (r.stale) return { tone: "warn", icon: "line-md:loading-twotone-loop", text: "读数过期·重试中" };
+      // 轮询间隔内的缓存读数：值仍是上次成功读数，别显示成“重试中/可能休眠”
       return { tone: "ok", icon: "line-md:confirm-circle", text: "已读取" };
     case "sleeping":
       return { tone: "warn", icon: "line-md:moon", text: "休眠中" };
@@ -223,7 +226,7 @@ function rowHint(r: Reading): string {
   if (r.state === "unavailable") return "从未成功读到过电量：设备可能不在线，或协议不匹配；重新连接后会自动重试。";
   if (r.state === "sleeping") return "设备省电休眠，读数暂停；操作一下设备或点「刷新」会尝试唤醒。";
   if (r.state === "retrying") return "协议已匹配但本次读不到，通常是休眠或一次瞬断；操作设备或点「刷新」会重试。";
-  if (r.stale) return "显示的是上一次成功读数；本轮暂未读到，正在后台重试。";
+  if (r.stale) return "显示上次成功读数；还没到下一次轮询时间，到点会自动重读。";
   return `${info.text}${r.protocol ? ` · 协议 ${r.protocol}` : ""}`;
 }
 
@@ -370,14 +373,23 @@ async function saveBlocked(next: string[]): Promise<boolean> {
   const keys = Array.from(
     new Set(next.map((s) => s.replace(/\|/g, "").trim()).filter(Boolean)),
   );
+  blockBusy.value = true;
+  const t0 = performance.now();
   try {
     await invoke("settings_set", { patch: { blockedPeripherals: keys } });
+    // 保存后要等后端重新生成快照（含设备过滤），这段通常几百毫秒：
+    // 至少让按钮转 500ms，避免一闪而过像“没反应”。
+    await refresh(true);
+    const wait = 500 - (performance.now() - t0);
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    return true;
   } catch (e) {
     setMsg(`保存屏蔽列表失败：${e}`, true);
     return false;
+  } finally {
+    blockBusy.value = false;
+    unblockingKey.value = "";
   }
-  await refresh(true);
-  return true;
 }
 /** 从列表行屏蔽：默认单只（带指纹），也可选择同型号全部（只匹配名字）。 */
 async function blockDevice(r: Reading, scope: string | number | object): Promise<void> {
@@ -393,6 +405,7 @@ async function blockDevice(r: Reading, scope: string | number | object): Promise
   }
 }
 async function unblockKey(key: string): Promise<void> {
+  unblockingKey.value = key;
   if (await saveBlocked(blockedKeys.value.filter((k) => k !== key))) setMsg("已取消屏蔽");
 }
 
@@ -573,18 +586,18 @@ onUnmounted(() => {
 
             <div class="pd-actions">
               <el-dropdown trigger="click" @command="blockDevice(r, $event)">
-                <el-button text class="pd-block" :title="`屏蔽「${r.name}」`" :aria-label="`屏蔽 ${r.name}`">
-                  <Icon icon="line-md:close-circle" />
+                <el-button text class="pd-block" :loading="blockBusy" :title="`屏蔽「${r.name}」`" :aria-label="`屏蔽 ${r.name}`">
+                  <Icon v-if="!blockBusy" icon="line-md:close-circle" />
                 </el-button>
                 <template #dropdown>
                   <el-dropdown-menu>
-                    <el-dropdown-item command="device" :disabled="!r.instance">
+                    <el-dropdown-item command="device" :disabled="blockBusy || !r.instance">
                       <span class="dd-row">
                         <span class="dd-main">只屏蔽这一只</span>
                         <span class="dd-sub">指纹 {{ r.instance || "无" }}</span>
                       </span>
                     </el-dropdown-item>
-                    <el-dropdown-item command="model">
+                    <el-dropdown-item command="model" :disabled="blockBusy">
                       <span class="dd-row">
                         <span class="dd-main">屏蔽同族全部</span>
                         <span class="dd-sub">{{ devBlockName(r) }}</span>
@@ -643,7 +656,13 @@ onUnmounted(() => {
               </span>
               <span class="pd-block-name">{{ blockKeyName(k) }}</span>
               <span v-if="isSingleKey(k)" class="pd-block-scope">指纹 {{ blockKeyInst(k) }}</span>
-              <el-button text size="small" :disabled="busy" @click="unblockKey(k)">取消屏蔽</el-button>
+              <el-button
+                text
+                size="small"
+                :loading="unblockingKey === k"
+                :disabled="busy || blockBusy"
+                @click="unblockKey(k)"
+              >取消屏蔽</el-button>
             </li>
           </ul>
           <p v-else class="pd-block-empty">还没有屏蔽任何设备。在列表行点屏蔽图标即可。</p>

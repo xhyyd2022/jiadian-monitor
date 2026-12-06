@@ -1275,12 +1275,11 @@ impl Poller {
 
             if now < st.next_due {
                 if let Some(mut r) = st.last.clone() {
-                    r.stale = true;
-                    r.state = if st.asleep_since_ms.is_some() {
-                        "sleeping".into()
-                    } else {
-                        "retrying".into()
-                    };
+                    // 只是「还没到下一次轮询时间」，不是读取失败：
+                    // 保留上一次真实状态（live/sleeping/busy/unavailable），只把读数标成缓存。
+                    // 以前这里会强制改成 retrying，轮询间隔一拉长，所有正常设备都会显示
+                    // “可能休眠·重试中”，容易被当成设备坏了。
+                    r.stale = r.state == "live";
                     r.asleep_since_ms = st.asleep_since_ms;
                     apply_names(&mut r, &names);
                     snap.devices.push(r);

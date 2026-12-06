@@ -1398,6 +1398,8 @@ async function resolveDevSize(token: number): Promise<void> {
   await loadInfo(token);
 }
 async function refreshDevices(): Promise<void> {
+  // 用户主动刷新：如果当前会话在“仅预览”，立刻重试接管 USB，不等后台退避。
+  void invoke("usb_retry_now").catch(() => {});
   await runIntent(async (token) => {
     if (!await loadDevices(token, true) || !intent.current(token)) return;
     const sn = selSerial.value;

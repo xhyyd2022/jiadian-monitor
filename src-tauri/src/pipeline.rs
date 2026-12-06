@@ -108,6 +108,14 @@ fn preview_send(session_id: u64, png: &[u8]) {
 }
 /// 下一帧是否强制整屏重发（旋转/息屏后设备会回默认背景，脏区差分补不回来）。
 static FORCE_FULL: AtomicBool = AtomicBool::new(false);
+/// 请求「立刻重试接管 USB」：界面点刷新 / 用户从仅预览恢复时置位。
+/// 放在原子变量里，不让前端直接阻塞在 USB 打开上。
+static USB_RETRY_NOW: AtomicBool = AtomicBool::new(false);
+
+/// 让正在运行的会话立刻重试接管（终端用户点「刷新」时调用）。
+pub fn retry_usb_now() {
+    USB_RETRY_NOW.store(true, Ordering::SeqCst);
+}
 /// 暂停下发（调显示设置时用）：置位后管线跳过发送，`resume()` 后自动继续。
 static PAUSED: AtomicBool = AtomicBool::new(false);
 pub fn pause() {
@@ -1214,6 +1222,10 @@ async fn run_inner<F: FnMut(&[u8], u32, u32, u64)>(
         }
         // 仅预览时定时补接管：上位机退出后自动从「只预览」切到「真下发」，
         // 不需要用户手动停止再启动。拿到句柄后登记到 link_slot，收尾仍由 LinkGuard 释放。
+        // 用户点「刷新」会置 USB_RETRY_NOW，跳过当前退避立刻试一次。
+        if USB_RETRY_NOW.swap(false, Ordering::SeqCst) {
+            usb_retry_at = std::time::Instant::now();
+        }
         if !has_usb && std::time::Instant::now() >= usb_retry_at {
             match UsbLink::open(want_serial.clone(), w, h) {
                 Ok(Some(g)) => {
