@@ -125,9 +125,17 @@ jobs:
           $tag = "v$env:VERSION"
           $hit = git ls-remote --tags origin "refs/tags/$tag"
           if ($hit) {
-            throw "标签 $tag 已存在。请先把版本号改大（package.json / src-tauri/tauri.conf.json / src-tauri/Cargo.toml）再发版。"
+            # 允许“先手动打 tag、再跑云端构建”的流程：只要标签指向当前提交就复用。
+            # 指向旧提交时必须报错，避免把新产物挂到旧代码的标签上。
+            $tagCommit = (git rev-parse "$tag^{commit}" 2>$null)
+            $head = (git rev-parse HEAD)
+            if (-not $tagCommit -or $tagCommit.Trim() -ne $head.Trim()) {
+              throw "标签 $tag 已存在，但指向 $tagCommit，不是当前提交 $head。请删除旧标签、移动标签，或提升版本号。"
+            }
+            Write-Host "标签 $tag 已存在且指向当前提交，复用该标签发版"
+          } else {
+            Write-Host "标签 $tag 可用（发布步骤会创建）"
           }
-          Write-Host "标签 $tag 可用"
 
       - name: 组装 Release 正文
         shell: pwsh
