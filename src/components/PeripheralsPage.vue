@@ -205,7 +205,7 @@ function stateInfo(r: Reading): { tone: "ok" | "warn" | "bad" | "idle"; icon: st
     case "sleeping":
       return { tone: "warn", icon: "line-md:moon", text: "休眠中" };
     case "retrying":
-      return { tone: "warn", icon: "line-md:loading-twotone-loop", text: "可能休眠·重试中" };
+      return { tone: "warn", icon: "line-md:loading-twotone-loop", text: "读取失败·重试中" };
     case "unavailable":
       return { tone: "bad", icon: "line-md:close-circle", text: "已断开" };
     case "unsupported":
@@ -686,7 +686,7 @@ onUnmounted(() => {
         <div v-show="helpOpen" id="pd-help-body" class="pd-fold-body">
           <ul class="pd-tips">
             <li><b>休眠中</b>：设备省电休眠，读数暂停；操作一下设备或用顶部「刷新」读取一次会尝试唤醒，恢复后自动继续。</li>
-            <li><b>可能休眠·重试中</b>：协议已匹配但这次读不到，通常是省电休眠；操作设备或点「刷新」会重新读取，下次轮询也会重试。</li>
+            <li><b>读取失败·重试中</b>：协议已匹配但这次没读到，通常是省电休眠或一次瞬断；操作设备或点「刷新」会重新读取。</li>
             <li><b>协议未匹配</b>：认得品牌但缺协议档位，电量无法读取；补 <code>brands/&lt;品牌&gt;.toml</code> 后重新读取。</li>
             <li><b>已断开</b>：从未成功读到过电量（设备不在线或协议不匹配）。单次/整轮读失败只会显示「重试中」，不会直接判成断开。</li>
           </ul>

@@ -1442,7 +1442,13 @@ impl Poller {
             }
             for r in snap.devices.iter_mut() {
                 if r.state == "sleeping" || r.state == "retrying" {
-                    r.state = "retrying".into();
+                    // 系统级瞬断不是设备问题：有缓存读数的仍按“已读取”展示，
+                    // 只在没有历史值时保留“重试中”，避免整页一起变黄。
+                    r.state = if r.battery.is_some() {
+                        "live".into()
+                    } else {
+                        "retrying".into()
+                    };
                     r.asleep_since_ms = None;
                 }
             }
