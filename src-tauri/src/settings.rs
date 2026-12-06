@@ -48,6 +48,10 @@ pub struct Settings {
     pub theme: String,
     pub close_to_tray: bool,
     pub devtools: bool,
+    /// 屏蔽（隐藏）的外设：设备显示名（Windows/协议库读到的名字）。
+    /// `名字` = 同型号全部隐藏；`名字@短指纹` = 只隐藏这一只。
+    /// 真值在 `settings.ini` 的 `[peripherals] blocked=`（`|` 分隔）。
+    pub blocked_peripherals: Vec<String>,
     pub unit_mode: String,
     pub unit_capacity: String,
     pub unit_rate: String,
@@ -105,6 +109,33 @@ pub fn clean_opacity(v: i64) -> u8 {
     v.clamp(60, 100) as u8
 }
 
+/// 清洗屏蔽项：设备显示名（Windows/协议库读到的名字），`|` 是列表分隔符，控制字符丢弃。
+/// 空名返回空串（整项忽略）。名字上限 64 字符，避免手改 ini 写出一行超长内容。
+pub fn clean_block_name(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() && *c != '|')
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(64)
+        .collect()
+}
+
+/// 解析 `blocked=` 的值：`|` 分隔（设备名里几乎不会出现这个字符），去重，最多 64 条。
+fn parse_blocked(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in raw.split('|') {
+        let name = clean_block_name(part);
+        if !name.is_empty() && !out.contains(&name) {
+            out.push(name);
+        }
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    out
+}
+
 /// 规范化外设名字的键：`vid:pid` 或 `vid:pid@短指纹`，统一小写十六进制。
 ///
 /// 非法键返回 `None`（手改 ini 写错了就忽略这一行，不让整份设置失效）。
@@ -144,6 +175,7 @@ impl Default for Settings {
             theme: "dark".into(),
             close_to_tray: true,
             devtools: false,
+            blocked_peripherals: Vec::new(),
             unit_mode: "auto".into(),
             unit_capacity: String::new(),
             unit_rate: String::new(),
@@ -198,6 +230,7 @@ impl Settings {
             },
             close_to_tray: s("ui.close_to_tray").map(truthy).unwrap_or(d.close_to_tray),
             devtools: s("ui.devtools").map(truthy).unwrap_or(d.devtools),
+            blocked_peripherals: s("peripherals.blocked").map(parse_blocked).unwrap_or_default(),
             unit_mode: {
                 let def = d.unit_mode.clone();
                 pick("units.mode", ["auto", "manual"], &def)
@@ -293,12 +326,23 @@ impl Settings {
             self.appearance_accent,
             self.appearance_opacity,
         );
+        // 屏蔽外设：设备名用 `|` 分隔存一行；名字带 `@短指纹` 表示只屏蔽这一只。
+        out.push_str(
+            "\n[peripherals]\n\
+             ; 屏蔽（隐藏）的外设：设备显示名，`|` 分隔。两种粒度必须分清：\n\
+             ;   `名字`          = 同族屏蔽：所有同名设备一起隐藏\n\
+             ;   `名字@短指纹`    = 单台屏蔽：只隐藏这一只，同型号其它设备照常显示\n\
+             ; 名字由 Windows / 协议库自动读出，界面点「屏蔽」即可写入；留空 = 不屏蔽。\n\
+             blocked=",
+        );
+        out.push_str(&self.blocked_peripherals.join("|"));
+        out.push('\n');
         // 外设名字是动态条目（有几只外设就有几行），单独拼在最后；
         // 键一律小写十六进制，排序输出，手改时位置稳定。
         out.push_str(
             "\n[peripherals.names]\n\
-             ; 外设显示名。vid:pid = 同型号共用（如 1532:0555）；\n\
-             ; vid:pid@短指纹 = 只给这一只改名（短指纹见外设页或 --peripherals-hid）；\n\
+             ; 外设显示名。**界面改名默认写 vid:pid@短指纹**（只改这一只，见外设页）；\n\
+             ; 手写 vid:pid = 同型号共用（如 1532:0555）；\n\
              ; 留空或删掉这一行 = 用默认的品牌+型号\n",
         );
         for (k, v) in &self.peripheral_names {
@@ -484,6 +528,24 @@ fn patched(previous: &Settings, patch: &Value) -> Settings {
     s.hybrid_compat = b("hybridCompat", s.hybrid_compat);
     s.close_to_tray = b("closeToTray", s.close_to_tray);
     s.devtools = b("devtools", s.devtools);
+    // 屏蔽设备：接受数组（界面）或逗号分隔字符串（手改 / 脚本）。
+    if let Some(v) = patch.get("blockedPeripherals") {
+        if let Some(arr) = v.as_array() {
+            let mut list: Vec<String> = Vec::new();
+            for item in arr.iter().filter_map(|x| x.as_str()) {
+                let name = clean_block_name(item);
+                if !name.is_empty() && !list.contains(&name) {
+                    list.push(name);
+                }
+                if list.len() >= 64 {
+                    break;
+                }
+            }
+            s.blocked_peripherals = list;
+        } else if let Some(raw) = v.as_str() {
+            s.blocked_peripherals = parse_blocked(raw);
+        }
+    }
     let theme = t("theme", &s.theme);
     if theme == "dark" || theme == "light" {
         s.theme = theme;
@@ -530,6 +592,7 @@ pub fn to_json(s: &Settings) -> Value {
         "theme": s.theme,
         "closeToTray": s.close_to_tray,
         "devtools": s.devtools,
+        "blockedPeripherals": s.blocked_peripherals,
         "unitMode": s.unit_mode,
         "unitCapacity": s.unit_capacity,
         "unitRate": s.unit_rate,
@@ -559,6 +622,25 @@ mod tests {
             assert_eq!(Settings::from_map(&parse(&s.to_ini())), s);
         }
         assert!(Settings::from_map(&parse("\u{feff}[app]\r\nhybrid_compat=1\r\n")).hybrid_compat);
+    }
+
+    #[test]
+    fn blocked_peripherals_round_trip_and_sanitizing() {
+        let s = Settings {
+            blocked_peripherals: vec!["VGN S99".into(), "Rapoo Gaming Device@3c1b".into()],
+            ..Settings::default()
+        };
+        assert_eq!(Settings::from_map(&parse(&s.to_ini())), s);
+        // `|` 分隔、首尾空白、重复项；含 `|` 的名字会被清洗掉
+        assert_eq!(
+            parse_blocked(" VGN S99 | Rapoo Gaming Device@3c1b |VGN S99"),
+            vec!["VGN S99", "Rapoo Gaming Device@3c1b"]
+        );
+        assert_eq!(parse_blocked("|"), Vec::<String>::new());
+        let s = patched(&Settings::default(), &json!({"blockedPeripherals": ["VGN S99", " Rapoo Gaming Device ", ""]}));
+        assert_eq!(s.blocked_peripherals, vec!["VGN S99", "Rapoo Gaming Device"]);
+        let s = patched(&Settings::default(), &json!({"blockedPeripherals": "VGN S99|Rapoo Gaming Device@3c1b"}));
+        assert_eq!(s.blocked_peripherals, vec!["VGN S99", "Rapoo Gaming Device@3c1b"]);
     }
 
     #[test]

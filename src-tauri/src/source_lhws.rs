@@ -377,6 +377,26 @@ pub fn read() -> Option<Vec<BasicMetric>> {
         // 之前按「值 > 300 才算 RPM」筛，结果 5070 Ti 空闲零转（0 RPM）被当成没有风扇 → 显示 —。
         // 现在照收：传感器在就显示真实转速，0 就是 0（零转模式），没有这条传感器才显示 —。
         let fan = in_gpu(&|s| s.is("Fan"));
+        // 显卡功耗：LHM 的 `Power` 型传感器可能不止一条（NVIDIA 常见 `GPU Power`，
+        // 部分卡还有 `PCIe Power` / `Slot Power`；AMD 可能叫 `Package Power`）。
+        // 只取整卡功耗：优先名字含 GPU / Total，其次 Package，最后才轮到 PCIe/Slot；
+        // 不按数组下标猜，读不到就显示 —。
+        let power = ss
+            .iter()
+            .filter(|s| s.hw_name == g.hw_name && s.is("Power"))
+            .min_by_key(|s| {
+                let n = s.name.to_ascii_lowercase();
+                if n.contains("gpu") || n == "power" || n.contains("total") {
+                    0
+                } else if n.contains("package") {
+                    1
+                } else if n.contains("pcie") || n.contains("slot") {
+                    3
+                } else {
+                    2
+                }
+            })
+            .map(|s| s.value);
         // 型号同样只留最终型号（`NVIDIA GeForce RTX 5070 Ti` → `5070Ti`），全名进 `source`
         let gpu_name = short_gpu(g.hw_name.trim());
         push_text(&mut out, "GPU", &format!("gpu{n}_name"), &format!("GPU{n} 型号"), &gpu_name, &format!("LHS: hardwareName = {}", g.hw_name.trim()));
@@ -385,6 +405,7 @@ pub fn read() -> Option<Vec<BasicMetric>> {
         push(&mut out, "GPU", &format!("gpu{n}_mem_used"), &format!("GPU{n} 显存已用"), "MB", 0, mem_used, "LHS: GPU Memory Used");
         push(&mut out, "GPU", &format!("gpu{n}_mem_total"), &format!("GPU{n} 显存总量"), "MB", 0, mem_total, "LHS: GPU Memory Total");
         push(&mut out, "GPU", &format!("gpu{n}_temp"), &format!("GPU{n} 温度"), "℃", 1, in_gpu(&|s| s.is("Temperature") && s.has("core")), "LHS: GPU Core 温度");
+        push(&mut out, "GPU", &format!("gpu{n}_power"), &format!("GPU{n} 功耗"), "W", 1, power, "LHS: GPU Power");
         push(&mut out, "GPU", &format!("gpu{n}_fan"), &format!("GPU{n} 风扇"), "RPM", 0, fan, "LHS: GPU Fan");
     }
 

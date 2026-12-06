@@ -266,7 +266,7 @@ pub fn start_prepared(
 
     // The session already exists during these bounded synchronous calls, so a
     // timeout/cancel can target this exact startup instead of a global latest.
-    let opened = UsbLink::open(serial, w, h);
+    let opened = UsbLink::open(serial.clone(), w, h);
     // 只有 Ok(None) 才是“复用了同型号设备的现有句柄”；Err 是完全没拿到设备，
     // 此时绝不能 adoption 别人（可能是另一台设备）的链路代数。
     let reused = matches!(opened, Ok(None));
@@ -343,6 +343,7 @@ pub fn start_prepared(
                 cdp_port,
                 None, // SessionGuard owns GUI cleanup, supervisor only borrows.
                 io_gen,
+                serial,
             )) {
                 crate::logging::error(&format!("render 出错：{e}"));
             }
@@ -529,10 +530,15 @@ var PFED={};   // 上一轮喂过的外设槽 → 设备消失时清掉，避免
 function pset(k,v){PFED[k]=1;try{window.__setSlot(k,String(v));}catch(e){}}
 function pstatus(d){
   if(!d.supported)return '未支持';
-  if(d.error&&!d.online)return '未连接';
+  // 与界面同一套口径：只有「从未读到过」才算未连接；单次失败 / 整轮瞬断都是重试中，
+  // 不能一失败就把面板上所有外设状态刷成“未连接”。
+  if(d.state==='busy')return '被占用';
+  if(d.state==='unavailable')return '未连接';
+  if(d.state==='sleeping')return '休眠';
+  if(d.state==='retrying')return '重试中';
   if(d.charging===true)return '充电中';
   if(d.charging===false)return '放电中';
-  if(!d.online)return '离线';
+  if(!d.online)return '未连接';
   return '—';
 }
 function applyPeri(snap){
@@ -710,7 +716,7 @@ pub fn run_headless(
         let mut browser = render::Browser::launch(&exe, w, h, &url, port, &profile)?;
         let ws = render::page_ws_url(port)?;
         // 和 GUI 路径一致：USB 先接管，再进管线；拿不到就只预览。
-        let link_gen = match UsbLink::open(serial, w, h) {
+        let link_gen = match UsbLink::open(serial.clone(), w, h) {
             Ok(g) => g,
             Err(e) => {
                 crate::logging::warn(&format!("USB 不可用，仅预览：{e}"));
@@ -729,6 +735,7 @@ pub fn run_headless(
             port,
             link_gen,
             current_link_gen(),
+            serial,
         )
         .await;
         browser.kill();
@@ -995,6 +1002,8 @@ async fn run_supervised<F: FnMut(&[u8], u32, u32, u64)>(
     cdp_port: u16,
     link_gen: Option<u64>,
     io_gen: Option<u64>,
+    // 启动时请求的 SN。仅预览时要靠它重试接管，不能传 None 去抢第一台设备。
+    want_serial: Option<String>,
 ) -> Result<(u64, u64), String> {
     let current_link = Arc::new(Mutex::new(link_gen));
     let _link_guard = LinkGuard { original: link_gen, current: current_link.clone() };
@@ -1006,7 +1015,8 @@ async fn run_supervised<F: FnMut(&[u8], u32, u32, u64)>(
     let mut fails = 0u32;
     let mut io_gen = io_gen;
     // 只在「本轮确实接管成功」时记录 SN：链路失效后按 SN 重新枚举/接管，不会误抢别的设备。
-    let mut target_serial = if io_gen.is_some() { link_serial() } else { None };
+    // 端口没接管（例如上位机还占着）时也先记下请求的 SN，等对方退出后自动补接管。
+    let mut target_serial = if io_gen.is_some() { link_serial() } else { want_serial };
     'supervisor: loop {
         if cancel.load(Ordering::SeqCst) {
             break;
@@ -1046,7 +1056,20 @@ async fn run_supervised<F: FnMut(&[u8], u32, u32, u64)>(
                 }
             },
         };
-        match run_inner(&mut on_frame, ws, url.clone(), w, h, cancel.clone(), remaining, io_gen).await {
+        match run_inner(
+            &mut on_frame,
+            ws,
+            url.clone(),
+            w,
+            h,
+            cancel.clone(),
+            remaining,
+            io_gen,
+            target_serial.clone(),
+            current_link.clone(),
+        )
+        .await
+        {
             Ok((f, s)) => {
                 frames += f;
                 sent += s;
@@ -1142,6 +1165,8 @@ async fn run_inner<F: FnMut(&[u8], u32, u32, u64)>(
     cancel: Arc<AtomicBool>,
     seconds: Option<f64>,
     io_gen: Option<u64>,
+    want_serial: Option<String>,
+    link_slot: Arc<Mutex<Option<u64>>>,
 ) -> Result<(u64, u64), String> {
     let t0 = std::time::Instant::now();
     let remote = is_remote_url(&url);
@@ -1149,10 +1174,15 @@ async fn run_inner<F: FnMut(&[u8], u32, u32, u64)>(
     // 设备句柄由 `run_supervised` 统一持有：CDP 会话断开重连时**不重新移交 USB**。
     // Reconnect can reuse only this session's generation, never a new link
     // installed by a later external command.
-    let has_usb = io_gen.is_some() && current_link_gen() == io_gen;
+    let mut io_gen = io_gen;
+    let mut has_usb = io_gen.is_some() && current_link_gen() == io_gen;
     if !has_usb {
-        crate::logging::warn("USB 未接管，本轮仅预览");
+        crate::logging::warn("USB 未接管，本轮仅预览（会定时重试接管）");
     }
+    // 仅预览时定时重试：上位机退出 / 设备刚插上之后不需要用户手动「停止再启动」。
+    // 成功一次就把新代数登记到 supervisor 的 link_slot，收尾仍由 LinkGuard 负责释放。
+    let mut usb_retry_at = std::time::Instant::now() + Duration::from_millis(800);
+    let mut usb_retry_fails = 0u32;
     // 连续下发失败次数；达到阈值就判定链路失效，由 `run_supervised` 重新接管。
     let mut usb_fail_streak = 0u32;
     let mut usb_lost: Option<String> = None;
@@ -1180,6 +1210,42 @@ async fn run_inner<F: FnMut(&[u8], u32, u32, u64)>(
         if let Some(secs) = seconds {
             if start.elapsed().as_secs_f64() > secs {
                 break "到达运行时长";
+            }
+        }
+        // 仅预览时定时补接管：上位机退出后自动从「只预览」切到「真下发」，
+        // 不需要用户手动停止再启动。拿到句柄后登记到 link_slot，收尾仍由 LinkGuard 释放。
+        if !has_usb && std::time::Instant::now() >= usb_retry_at {
+            match UsbLink::open(want_serial.clone(), w, h) {
+                Ok(Some(g)) => {
+                    *link_slot.lock().unwrap() = Some(g);
+                    io_gen = Some(g);
+                    has_usb = true;
+                    FORCE_FULL.store(true, Ordering::SeqCst);
+                    crate::logging::info(&format!("USB 已接管（预览→下发，gen={g}）"));
+                }
+                Ok(None) => {
+                    // 复用了同型号设备的现有句柄：登记代数即可发送
+                    if let Some(g) = current_link_gen() {
+                        *link_slot.lock().unwrap() = Some(g);
+                        io_gen = Some(g);
+                        has_usb = true;
+                        FORCE_FULL.store(true, Ordering::SeqCst);
+                        crate::logging::info("USB 已复用（预览→下发）");
+                    } else {
+                        usb_retry_fails += 1;
+                        usb_retry_at = std::time::Instant::now() + Duration::from_secs(2);
+                    }
+                }
+                Err(e) => {
+                    usb_retry_fails += 1;
+                    if usb_retry_fails == 1 || usb_retry_fails % 5 == 0 {
+                        crate::logging::warn(&format!(
+                            "USB 接管重试第 {usb_retry_fails} 次失败：{e}"
+                        ));
+                    }
+                    let ms = (500u64 << usb_retry_fails.min(4)).min(8000);
+                    usb_retry_at = std::time::Instant::now() + Duration::from_millis(ms);
+                }
             }
         }
         // 等这一张的响应（其间的事件丢掉）；select 让 stop() 立刻生效。
@@ -1886,11 +1952,18 @@ impl UsbLink {
     fn open(serial: Option<String>, _w: u32, _h: u32) -> Result<Option<u64>, String> {
         // 串行化：同一时刻只允许一次「移交 + 打开」，避免并发 CreateFileW 互撞（ERROR_ACCESS_DENIED）
         let _open_guard = OPEN_LOCK.lock().unwrap();
-        let gui = handoff::gui_running();
-        let st = if gui {
-            handoff::status().unwrap_or_else(|_| json!({}))
-        } else {
-            json!({})
+        // 三态探测：只有「明确没运行」才允许跳过移交直接接管。
+        // 进程在但接口连不上（端口被保留段占用 / 服务没起来）属于状态未知，
+        // 此时抢设备只会撞 WinError 5，所以直接报错，让用户去处理上位机。
+        let (gui, st) = match handoff::probe() {
+            handoff::GuiProbe::Running { status, .. } => (true, status),
+            handoff::GuiProbe::NotRunning => (false, json!({})),
+            handoff::GuiProbe::Unreachable(why) => {
+                crate::logging::error(&format!("上位机接口不可达，拒绝直接接管：{why}"));
+                return Err(format!(
+                    "上位机接口不可达：{why}。本次未打开设备；请稍后重试或先退出上位机。"
+                ));
+            }
         };
         let gui_connected = st.get("connected").and_then(|b| b.as_bool()).unwrap_or(false);
         let gui_busy = st.get("busy").and_then(|b| b.as_bool()).unwrap_or(false);
@@ -1946,10 +2019,17 @@ impl UsbLink {
                     }
                     return Ok(Some(gen_id));
                 }
-                // GUI 也说没连着、本地又打不开 → 这台设备**确实不在了**（多半已被拔掉）。
+                // 明确没运行 / GUI 说没连着、本地又打不开：
+                // 只有 `[GONE]`（设备真被拔掉）才算断开；WinError 5 等是**被别的程序占用**，
+                // 不能报成「设备已断开」，否则用户会去重插设备而不是关占用程序。
                 // **必须立刻返回**：否则会掉进下面的移交重试（8 次退避 ≈ 13.6s，再加 6s 轮询），
                 // 这段时间界面一直停在「读取中」，用户看到的就是卡死。
-                Err(e) => return Err(format!("设备已断开或不可用：{e}")),
+                Err(e) if winusb::is_gone(&e) => {
+                    return Err(format!("设备已断开或不可用：{e}"))
+                }
+                Err(e) => {
+                    return Err(format!("无法打开设备（可能被其他程序占用）：{e}"))
+                }
             }
         }
 

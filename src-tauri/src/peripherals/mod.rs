@@ -577,6 +577,8 @@ pub struct Snapshot {
     pub exe_name: String,
     pub poll_ms: u64,
     pub devices: Vec<Reading>,
+    /// 已被屏蔽（隐藏）的外设键：`vid:pid`（小写）。界面据此显示/恢复。
+    pub blocked: Vec<String>,
     pub errors: Vec<String>,
     pub updated_ms: u64,
 }
@@ -589,6 +591,7 @@ impl Snapshot {
         exe_name: String::new(),
         poll_ms: 30_000,
         devices: Vec::new(),
+        blocked: Vec::new(),
         errors: Vec::new(),
         updated_ms: 0,
     };
@@ -1119,6 +1122,8 @@ impl Poller {
     fn run_round(&mut self) -> Snapshot {
         let mut snap = Snapshot {
             updated_ms: now_ms(),
+            // 屏蔽列表每轮现取：界面手动加/删后，下一次快照就能看到。
+            blocked: crate::settings::current().blocked_peripherals,
             ..Snapshot::EMPTY
         };
 
@@ -1146,6 +1151,26 @@ impl Poller {
             Err(e) => {
                 snap.ok = false;
                 snap.errors.push(format!("枚举 HID 失败：{e}"));
+                // 枚举是**系统级**查询：失败通常是一次瞬断（USB 选择性挂起、切换桌面/锁屏、
+                // 驱动正好在忙），不代表每台设备都被拔了。这里沿用上一轮读数、只标 stale，
+                // 不能让整页设备在同一秒全部消失 / 变成“已断开”。
+                snap.devices = self
+                    .devs
+                    .values()
+                    .filter_map(|st| st.last.clone())
+                    .map(|mut r| {
+                        r.stale = true;
+                        r.online = false;
+                        if r.state == "live" {
+                            r.state = "retrying".into();
+                        }
+                        r
+                    })
+                    .collect();
+                crate::logging::warn(&format!(
+                    "[peripherals] 枚举 HID 失败，沿用上一轮读数（{} 台）：{e}",
+                    snap.devices.len()
+                ));
                 return snap;
             }
         };
@@ -1219,6 +1244,14 @@ impl Poller {
         self.devs.retain(|k, _| seen.contains(k));
 
         let base = Duration::from_millis(snap.poll_ms);
+        // 整轮结果计数 + 失败前的休眠快照：全失败时用来回滚“每台都睡着”的误判。
+        let mut attempted = 0u32;
+        let mut failed = 0u32;
+        let pre_sleep: BTreeMap<DevKey, (u32, Option<u64>)> = self
+            .devs
+            .iter()
+            .map(|(k, st)| (k.clone(), (st.streak, st.asleep_since_ms)))
+            .collect();
         for (dk, res) in &chosen {
             let (vid, pid) = dk.model();
             let ep = match endpoints.iter().find(|e| {
@@ -1308,6 +1341,7 @@ impl Poller {
                 ..Reading::default()
             };
 
+            attempted += 1;
             let result = hid::HidDevice::open(ep).and_then(|dev| run_protocol(res.protocol, &dev, ep));
             match result {
                 Ok(out) => {
@@ -1356,6 +1390,7 @@ impl Poller {
                         continue;
                     }
                     st.streak = st.streak.saturating_add(1);
+                    failed += 1;
                     // 只有「曾经读到过」的设备才谈得上休眠；从没读到过是「读不到」。
                     let state = state_of(st.ever_ok, st.streak);
                     let sleeping = state == "sleeping";
@@ -1394,6 +1429,27 @@ impl Poller {
             }
             st.last = Some(reading.clone());
             snap.devices.push(reading);
+        }
+
+        // 整轮**全部**读取失败：更像系统级瞬断（USB 挂起 / 切换桌面 / 被别的程序统占），
+        // 不是每台设备各自进入休眠。回滚本轮的休眠累计，只保留“重试中”，
+        // 避免界面上一秒之内所有设备一起变成“已断开 / 休眠”。
+        if attempted >= 2 && failed == attempted {
+            for (k, (streak, since)) in &pre_sleep {
+                if let Some(st) = self.devs.get_mut(k) {
+                    st.streak = *streak;
+                    st.asleep_since_ms = *since;
+                }
+            }
+            for r in snap.devices.iter_mut() {
+                if r.state == "sleeping" || r.state == "retrying" {
+                    r.state = "retrying".into();
+                    r.asleep_since_ms = None;
+                }
+            }
+            crate::logging::warn(&format!(
+                "[peripherals] 本轮 {attempted} 台设备全部读取失败，按系统级瞬断处理（不累计休眠、不标断开）"
+            ));
         }
 
         // 品牌认得但协议不匹配的设备：照样列出来，电量留空、原因写清楚。
@@ -1484,6 +1540,25 @@ impl Poller {
                     String::new()
                 }
             ));
+        }
+
+        // 屏蔽（隐藏）的外设：支持两种粒度——
+        //   `设备名`           同型号全部隐藏（只看 Windows/协议库读到的名字）
+        //   `设备名@短指纹`     只隐藏这一只（同型号多台时用）
+        // 读数照旧在后台轮询，取消屏蔽后马上就有数据，不用等下一次成功读取。
+        let blocked = snap.blocked.clone();
+        if !blocked.is_empty() {
+            snap.devices.retain(|r| {
+                let name = r.default_name.trim();
+                let inst = if r.instance.is_empty() {
+                    None
+                } else {
+                    Some(format!("{name}@{}", r.instance.to_ascii_lowercase()))
+                };
+                !blocked.iter().any(|b| {
+                    b.as_str() == name || inst.as_deref() == Some(b.as_str())
+                })
+            });
         }
 
         // 列表顺序：键盘 → 鼠标 → 耳机 → 其他，同类别按显示名；同型号多只再按指纹，

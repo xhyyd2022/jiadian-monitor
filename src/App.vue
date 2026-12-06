@@ -7,6 +7,13 @@ import { Icon, addCollection } from "@iconify/vue";
 import { useSettings } from "./composables/useSettings";
 import { useOnline, urlFor } from "./composables/useOnline";
 import { useAppearance } from "./composables/useAppearance";
+import {
+  lhwsState as srcState,
+  fetchLhwsState,
+  installLhwsState,
+  restartLhwsState,
+  type LhwsState,
+} from "./composables/useLhwsState";
 import { cleanupMissingDevice, createIntentGuard, createPreviewRenderer, createRenderSession, withTimeout } from "./renderSession";
 import {
   prog as lhwsProg,
@@ -260,13 +267,19 @@ interface MetricSection {
   items: BasicMetric[];
 }
 const sections = computed<MetricSection[]>(() => {
-  const out: MetricSection[] = [];
+  // 按真实 API 的实例编号分组：GPU 有 gpu1_* / gpu2_*，性能页应各自一张卡，
+  // 不能把多块显卡混进同一个「GPU」卡（否则 gpu1/gpu2 的占用率会挤在一起）。
+  const byTitle = new Map<string, MetricSection>();
   for (const m of metrics.value) {
-    const last = out[out.length - 1];
-    if (last && last.title === m.group) last.items.push(m);
-    else out.push({ title: m.group, icon: GROUP_ICON[m.group] || "line-md:list", items: [m] });
+    const hit = m.group === "GPU" ? m.key.match(/^gpu(\d+)_/) : null;
+    const title = hit ? `GPU${hit[1]}` : m.group;
+    const sec = byTitle.get(title);
+    if (sec) sec.items.push(m);
+    else {
+      byTitle.set(title, { title, icon: GROUP_ICON[m.group] || "line-md:list", items: [m] });
+    }
   }
-  return out;
+  return [...byTitle.values()];
 });
 // ---------------- 性能页：核心指标 + 分组详情（P02–P04） ----------------
 type PerfKind = "cpu" | "gpu" | "mem" | "disk" | "net" | "fan" | "sys" | "plain";
@@ -332,7 +345,7 @@ function bareName(label: string): string {
 function coreOf(m: BasicMetric | null, label?: string, note?: string): CoreView | null {
   return m ? { m, label: label || m.label, note: note || "", title: metricTitle(m) } : null;
 }
-function coreFor(kind: PerfKind, items: BasicMetric[], used: Set<string>): CoreView[] {
+function coreFor(kind: PerfKind, items: BasicMetric[], used: Set<string>, prefix = ""): CoreView[] {
   const take = (key: string): CoreView | null => {
     const m = items.find((x) => x.key === key);
     if (!m) return null;
@@ -341,8 +354,11 @@ function coreFor(kind: PerfKind, items: BasicMetric[], used: Set<string>): CoreV
   };
   const picked: (CoreView | null)[] = [];
   if (kind === "cpu") picked.push(take("cpu_load"), take("cpu_temp"));
-  else if (kind === "gpu") picked.push(take("gpu1_load"), take("gpu1_temp"));
-  else if (kind === "mem") picked.push(take("mem_pct"));
+  else if (kind === "gpu") {
+    // 每张卡只取自己那一块 GPU 的主指标（gpu1_* / gpu2_* …）
+    const p = prefix || "gpu1";
+    picked.push(take(`${p}_load`), take(`${p}_temp`));
+  } else if (kind === "mem") picked.push(take("mem_pct"));
   else if (kind === "sys") picked.push(take("sys_uptime"));
   else if (kind === "fan") {
     // 风扇：主区先给前两路，其余进详情；通道名做副说明
@@ -404,7 +420,10 @@ function netRowsOf(items: BasicMetric[], used: Set<string>): NetRowView[] {
   return [...map.values()].sort((a, b) => Number(a.key) - Number(b.key));
 }
 function buildPerfGroup(sec: MetricSection): PerfGroupView {
-  const kind = PERF_KIND[sec.title] || "plain";
+  // GPU1 / GPU2 … 都按 GPU 类型渲染；其它分组仍按组名映射
+  const isGpu = /^GPU\d+$/.test(sec.title);
+  const kind = isGpu ? "gpu" : PERF_KIND[sec.title] || "plain";
+  const prefix = isGpu ? sec.title.toLowerCase() : "";
   const used = new Set<string>();
   const g: PerfGroupView = {
     title: sec.title, icon: sec.icon, subtitle: "", kind,
@@ -416,7 +435,7 @@ function buildPerfGroup(sec: MetricSection): PerfGroupView {
     g.subtitle = model.text;
     used.add(model.key);
   }
-  g.core = coreFor(kind, sec.items, used);
+  g.core = coreFor(kind, sec.items, used, prefix);
   if (kind === "mem") {
     for (const [key, label] of [["mem_used", "已用"], ["mem_total", "总量"]] as const) {
       const m = sec.items.find((x) => x.key === key);
@@ -738,15 +757,44 @@ watch(onlineSources, (list) => {
   const last = localStorage.getItem("jiadian.lastOnline") || "";
   onlineSelected.value = list.some((s) => s.id === last) ? last : list[0]?.id || "";
 });
-/// 切换本地/在线模式：进在线模式时重扫 `online/`（手改 TOML 也能马上看到）
+/// 这个数据源以前是否真的下发过（用于「从未选择过素材则保持不运行」）。
+/// 只看 localStorage：启动时下拉会自动落到第一项，那不算用户选择。
+function hadPickedBefore(mode: "local" | "online"): boolean {
+  if (mode === "local") {
+    return !!(getLastTheme(selTag.value) || localStorage.getItem("jiadian.lastTheme"));
+  }
+  return !!localStorage.getItem("jiadian.lastOnline");
+}
+/// 切换本地/在线模式：进在线模式时重扫 `online/`（手改 TOML 也能马上看到）。
+///
+/// 切换本身即一次“换源”：原来在跑就按新源自动重启（后端 `render_start` 会取消旧会话、
+/// 旧画面保留到新帧到达），不需要用户先点「停止」；目标源没有任何可用素材时才停下。
+/// 冷启动后只是切换浏览、且从未下发过任何素材的，保持不运行。
 async function setMode(mode: "local" | "online") {
-  if (themeMode.value === mode) return;
+  // v-model 在 change 之前已经把 themeMode 改成本次值，所以这里不能再按“值没变就返回”
+  // 提前退出——否则切换永远不会触发续播。同值重复点击不会触发 change，不必担心多跑。
+  const wasActive = renderActive.value;
   themeMode.value = mode;
-  // 分段只切“浏览来源”：清掉显式选择留下的待应用/失败态，不自动应用（H01）
   pendingKey.value = "";
   pendingName.value = "";
   autoErr.value = "";
-  if (mode === "online") void refreshOnline();
+  if (mode === "online") {
+    await refreshOnline();
+    // 等 onlineSources 的 watch 把 onlineSelected 落到有效项，否则 canConfirm 会读到空
+    await nextTick();
+  }
+  if (applying.value || busy.value || ctlBusy.value) return;
+  if (canConfirm.value && (wasActive || hadPickedBefore(mode))) {
+    void autoApplySelection();
+    return;
+  }
+  if (wasActive) {
+    // 新数据源没有可下发的素材：别让旧画面继续挂在“已切走”的来源下
+    await releaseTakeover();
+    renderMsg.value = canConfirm.value
+      ? "已停止：请选择要下发的素材"
+      : "没有可用素材，已停止";
+  }
 }
 
 /** 每尺寸记住上次用的主题（170 / 240 各一份） */
@@ -791,25 +839,8 @@ async function drawPreview(buf: ArrayBuffer) {
 
 // ---------------- 数据源自检 ----------------
 // 启动后查一次：LibreHardwareService 不在跑就弹窗引导（未安装 → 一键安装）。
-interface LhwsState {
-  version: string;
-  installed: boolean;
-  running: boolean;
-  /** SCM 真实服务状态 */
-  serviceState: string;
-  /** 是否在发布数据（共享内存存在） */
-  publishing: boolean;
-  /** 合并态：notInstalled / stopped / starting / running / unknown */
-  status: string;
-  /** 中文文案 */
-  statusText: string;
-  source: string;
-  license: string;
-  licenseUrl: string;
-  msi: string | null;
-}
+// 状态与设置页共用同一份单例：安装 / 重启后设置页卡片自动同步（见 useLhwsState）。
 const srcDlg = ref(false);
-const srcState = ref<LhwsState | null>(null);
 const srcBusy = ref(false);
 const srcMsg = ref("");
 
@@ -847,7 +878,7 @@ async function checkDataSource() {
   try {
     const en = await invoke<{ lhws: boolean }>("data_sources");
     if (!en.lhws) return;
-    const s = await invoke<LhwsState>("lhws_state");
+    const s = await fetchLhwsState();
     srcState.value = s;
     if (!s.running) {
       srcMsg.value = "";
@@ -864,9 +895,9 @@ async function installDataSource() {
   srcMsg.value = "";
   watchProgress();
   try {
-    srcState.value = await invoke<LhwsState>("lhws_install");
-    srcMsg.value = srcState.value.running ? "" : "已安装，但服务还没在发布数据 —— 可点「重新启动」。";
-    if (srcState.value.running) {
+    const s = await installLhwsState();
+    srcMsg.value = s.running ? "" : "已安装，但服务还没在发布数据 —— 可点「重新启动」。";
+    if (s.running) {
       srcDlg.value = false;
       logEvent("数据源已就绪");
       refresh();
@@ -884,7 +915,7 @@ async function restartDataSource() {
   srcBusy.value = true;
   srcMsg.value = "正在重新启动服务（会弹一次 UAC，请确认）…";
   try {
-    srcState.value = await invoke<LhwsState>("lhws_restart");
+    srcState.value = await restartLhwsState();
     srcMsg.value = "";
     srcDlg.value = false;
     logEvent("数据源已重新启动");
@@ -893,7 +924,7 @@ async function restartDataSource() {
     srcMsg.value = String(e);
     // 失败也要拉一次真实状态，别让弹窗显示过期信息
     try {
-      srcState.value = await invoke<LhwsState>("lhws_state");
+      await fetchLhwsState();
     } catch {
       /* 忽略 */
     }
@@ -904,7 +935,7 @@ async function restartDataSource() {
 
 async function recheckDataSource() {
   try {
-    const s = await invoke<LhwsState>("lhws_state");
+    const s = await fetchLhwsState();
     srcState.value = s;
     if (s.running) {
       srcDlg.value = false;
@@ -1270,7 +1301,11 @@ async function waitLinkReady(serial: string, valid: () => boolean, timeoutMs = 8
     const view = session.view();
     if (view.canStart) return true;
     if (!view.known || view.state?.serial !== serial || view.state.phase === "stopping") return false;
-    if (view.state.phase === "running" && view.state.ready) return true;
+    if (view.state.phase === "running") {
+      // 已就绪 → 直接读；仍在“仅预览”（USB 没接管）也不要卡 8 秒等：
+      // device_info 会自己短开链路，读得到就显示，读不到再报具体原因。
+      return true;
+    }
     await session.refresh();
     if (valid()) await new Promise((resolve) => setTimeout(resolve, 120));
   }

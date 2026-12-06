@@ -49,7 +49,7 @@
 **网卡**所有物理网卡都会出（断开的也在，速率为 0）；**风扇**按通道号稳定编号。
   CPU    cpu_name(型号)  cpu_load(%)   cpu_temp(℃)    cpu_power(W)
          ＋条件槽 cpu_load_p(%) / cpu_load_e(%)（只在「大小核兼容模式」且机器有 P/E 分组时出现）
-  GPU    gpu1_name(型号) gpu1_load(%)  gpu1_mem_pct(%) gpu1_mem_used(MB) gpu1_mem_total(MB) gpu1_temp(℃) gpu1_fan(RPM)
+  GPU    gpu1_name(型号) gpu1_load(%)  gpu1_mem_pct(%) gpu1_mem_used(MB) gpu1_mem_total(MB) gpu1_temp(℃) gpu1_power(W) gpu1_fan(RPM)
   内存   mem_pct(%)    mem_used(GB)   mem_total(GB)
   磁盘   disk1_pct(%)  disk1_used(GB) disk1_total(GB)    disk1_temp(℃)  ＋ 合计 disk_all_pct/used/total
   网络   net1_down(KB/s) net1_up(KB/s) net1_total_down(GB) net1_total_up(GB)

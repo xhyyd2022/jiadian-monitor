@@ -49,6 +49,8 @@ interface Snapshot {
   exeName: string;
   pollMs: number;
   devices: Reading[];
+  /// 已屏蔽的键：`vid:pid`（同型号全部）或 `vid:pid@短指纹`（只这一只）
+  blocked: string[];
   errors: string[];
   updatedMs: number;
 }
@@ -64,6 +66,9 @@ const dirLabel = ref("");
 const exeName = ref("");
 
 const devices = computed(() => snap.value?.devices ?? []);
+/// 已屏蔽列表（后端随快照给出）：设备名 = 同型号全部；`名字@短指纹` = 单只
+const blockedKeys = computed(() => snap.value?.blocked ?? []);
+const blockedOpen = ref(false);
 
 /// 轮询间隔文案由后端给，不在前端写死秒数。
 
@@ -182,14 +187,17 @@ function deviceKind(r: Reading): "keyboard" | "mouse" | "headset" | "other" {
   return "other";
 }
 
-/// 读取状态：只给用户能看懂的五种（已读取 / 休眠中 / 可能休眠·重试中 / 协议未匹配 / 已断开）
+/// 读取状态：按后端 state 判定，**不要**再用 `!online || stale` 一刀切成「已断开」。
+/// 后端在单次读失败 / 一轮全失败 / 枚举瞬断时都会把读数标 stale 或 online=false，
+/// 那只是「这次没读到」；只有 `unavailable`（从来没读到过）才算真的不在线。
 function stateInfo(r: Reading): { tone: "ok" | "warn" | "bad" | "idle"; icon: string; text: string } {
   // 被厂商上位机/驱动独占：不是休眠、也不是断开，单独说明，避免用户误判。
   if (r.state === "busy") return { tone: "warn", icon: "line-md:alert-circle", text: "被其他程序占用" };
   if (!r.supported) return { tone: "idle", icon: "line-md:question-circle", text: "协议未匹配" };
-  if (!r.online || r.stale) return { tone: "bad", icon: "line-md:close-circle", text: "已断开" };
   switch (r.state) {
     case "live":
+      // 退避期间复用的旧读数会带 stale，但设备本身还是在线
+      if (r.stale) return { tone: "warn", icon: "line-md:loading-twotone-loop", text: "读数过期·重试中" };
       return { tone: "ok", icon: "line-md:confirm-circle", text: "已读取" };
     case "sleeping":
       return { tone: "warn", icon: "line-md:moon", text: "休眠中" };
@@ -200,7 +208,9 @@ function stateInfo(r: Reading): { tone: "ok" | "warn" | "bad" | "idle"; icon: st
     case "unsupported":
       return { tone: "idle", icon: "line-md:question-circle", text: "协议未匹配" };
     default:
-      return { tone: "idle", icon: "line-md:help-circle", text: "未知状态" };
+      return r.online
+        ? { tone: "ok", icon: "line-md:confirm-circle", text: "已读取" }
+        : { tone: "warn", icon: "line-md:loading-twotone-loop", text: "重试中" };
   }
 }
 
@@ -210,9 +220,10 @@ function rowHint(r: Reading): string {
   if (r.state === "busy")
     return "设备正被官方上位机/厂商工具独占，暂时读不到电量；关闭对方或稍等会自动恢复。休眠的设备通常还能打开，只是读数超时。";
   if (!r.supported) return `协议未匹配：认得品牌「${r.brand || "未知"}」，但 brands/ 里没有匹配该端点的档位，电量无法读取。`;
-  if (!r.online || r.stale) return "设备不在线或读数已过期；重新连接后会自动恢复。";
+  if (r.state === "unavailable") return "从未成功读到过电量：设备可能不在线，或协议不匹配；重新连接后会自动重试。";
   if (r.state === "sleeping") return "设备省电休眠，读数暂停；操作一下设备或点「刷新」会尝试唤醒。";
-  if (r.state === "retrying") return "协议已匹配但本次读不到，通常是休眠；操作设备或点「刷新」会重试。";
+  if (r.state === "retrying") return "协议已匹配但本次读不到，通常是休眠或一次瞬断；操作设备或点「刷新」会重试。";
+  if (r.stale) return "显示的是上一次成功读数；本轮暂未读到，正在后台重试。";
   return `${info.text}${r.protocol ? ` · 协议 ${r.protocol}` : ""}`;
 }
 
@@ -317,7 +328,9 @@ async function saveRename() {
     snap.value = await invoke<Snapshot>("peripherals_rename", {
       vid: r.vid,
       pid: r.pid,
-      instance: sameModel(r) ? r.instance : null,
+      // 改名默认带上实例短指纹：同型号多台时互不串名，单台也不会被后来的同型号顶掉。
+      // settings.ini 仍支持手写 `vid:pid`（同型号共用）作为兜底。
+      instance: r.instance || null,
       name: value || null,
     });
     setMsg(value ? "名称已保存到 settings.ini" : "已恢复默认名");
@@ -333,6 +346,54 @@ async function saveRename() {
 async function resetName() {
   draft.value = "";
   await saveRename();
+}
+
+// ---------------------------------------------------------------- 屏蔽（隐藏）
+// 两种粒度，键格式不同、含义必须分清：
+//   `设备名`          同族屏蔽：所有同名设备（同 VID:PID 家族）一起隐藏
+//   `设备名@短指纹`    单台屏蔽：只隐藏这一只，同型号其它设备照常显示
+function devBlockName(r: Reading): string {
+  return (r.defaultName || r.model || r.name || "").trim();
+}
+/// 键是否带短指纹（只有 4 位十六进制结尾才算，避免设备名里偶然出现 @ 被误判）
+function isSingleKey(k: string): boolean {
+  return /@[0-9a-f]{4}$/i.test(k);
+}
+function blockKeyName(k: string): string {
+  return isSingleKey(k) ? k.slice(0, k.lastIndexOf("@")) : k;
+}
+function blockKeyInst(k: string): string {
+  return isSingleKey(k) ? k.slice(k.lastIndexOf("@") + 1) : "";
+}
+/** 写回 settings.ini（后端会再清洗），成功后强制刷新一次快照。 */
+async function saveBlocked(next: string[]): Promise<boolean> {
+  const keys = Array.from(
+    new Set(next.map((s) => s.replace(/\|/g, "").trim()).filter(Boolean)),
+  );
+  try {
+    await invoke("settings_set", { patch: { blockedPeripherals: keys } });
+  } catch (e) {
+    setMsg(`保存屏蔽列表失败：${e}`, true);
+    return false;
+  }
+  await refresh(true);
+  return true;
+}
+/** 从列表行屏蔽：默认单只（带指纹），也可选择同型号全部（只匹配名字）。 */
+async function blockDevice(r: Reading, scope: string | number | object): Promise<void> {
+  const name = devBlockName(r);
+  if (!name) {
+    setMsg("读不到设备名，暂时无法屏蔽", true);
+    return;
+  }
+  const only = String(scope) === "device";
+  const key = only && r.instance ? `${name}@${r.instance}` : name;
+  if (await saveBlocked([...blockedKeys.value, key])) {
+    setMsg(only ? `已单台屏蔽「${name}」` : `已同族屏蔽「${name}」`);
+  }
+}
+async function unblockKey(key: string): Promise<void> {
+  if (await saveBlocked(blockedKeys.value.filter((k) => k !== key))) setMsg("已取消屏蔽");
 }
 
 // ---------------------------------------------------------------- 数据与轮询
@@ -510,15 +571,38 @@ onUnmounted(() => {
               <span v-if="batteryNote(r)" class="pd-batt-note">{{ batteryNote(r) }}</span>
             </div>
 
-            <el-button
-              text
-              class="pd-rename"
-              :title="`重命名「${r.name}」（仅改显示名称）`"
-              :aria-label="`重命名 ${r.name}`"
-              @click="openRename(r)"
-            >
-              <Icon icon="line-md:edit" /><span>重命名</span>
-            </el-button>
+            <div class="pd-actions">
+              <el-dropdown trigger="click" @command="blockDevice(r, $event)">
+                <el-button text class="pd-block" :title="`屏蔽「${r.name}」`" :aria-label="`屏蔽 ${r.name}`">
+                  <Icon icon="line-md:close-circle" />
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="device" :disabled="!r.instance">
+                      <span class="dd-row">
+                        <span class="dd-main">只屏蔽这一只</span>
+                        <span class="dd-sub">指纹 {{ r.instance || "无" }}</span>
+                      </span>
+                    </el-dropdown-item>
+                    <el-dropdown-item command="model">
+                      <span class="dd-row">
+                        <span class="dd-main">屏蔽同族全部</span>
+                        <span class="dd-sub">{{ devBlockName(r) }}</span>
+                      </span>
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+              <el-button
+                text
+                class="pd-rename"
+                :title="`重命名「${r.name}」（仅改显示名称）`"
+                :aria-label="`重命名 ${r.name}`"
+                @click="openRename(r)"
+              >
+                <Icon icon="line-md:edit" /><span>重命名</span>
+              </el-button>
+            </div>
           </div>
         </div>
       </div>
@@ -536,8 +620,36 @@ onUnmounted(() => {
       </div>
     </el-card>
 
-    <!-- ④ 可折叠：排查方法 / 高级协议说明（默认收起，不占列表空间） -->
+    <!-- ④ 可折叠：屏蔽管理 / 排查方法 / 高级协议说明（默认收起，不占列表空间） -->
     <div class="pd-folds">
+      <section class="pd-fold" :class="{ open: blockedOpen }">
+        <button
+          type="button"
+          class="pd-fold-head"
+          :aria-expanded="blockedOpen"
+          aria-controls="pd-block-body"
+          @click="blockedOpen = !blockedOpen"
+        >
+          <Icon icon="line-md:close-circle" class="pd-fold-ic" />
+          <span class="pd-fold-title">已屏蔽设备（{{ blockedKeys.length }}）</span>
+          <span class="pd-fold-sub">同族按名字全部隐藏；单台按指纹只隐藏这一只</span>
+          <span class="pd-chev" aria-hidden="true">›</span>
+        </button>
+        <div v-show="blockedOpen" id="pd-block-body" class="pd-fold-body">
+          <ul v-if="blockedKeys.length" class="pd-block-list">
+            <li v-for="k in blockedKeys" :key="k">
+              <span class="pd-block-kind" :class="isSingleKey(k) ? 'one' : 'family'">
+                {{ isSingleKey(k) ? "单台" : "同族" }}
+              </span>
+              <span class="pd-block-name">{{ blockKeyName(k) }}</span>
+              <span v-if="isSingleKey(k)" class="pd-block-scope">指纹 {{ blockKeyInst(k) }}</span>
+              <el-button text size="small" :disabled="busy" @click="unblockKey(k)">取消屏蔽</el-button>
+            </li>
+          </ul>
+          <p v-else class="pd-block-empty">还没有屏蔽任何设备。在列表行点屏蔽图标即可。</p>
+        </div>
+      </section>
+
       <section ref="helpRef" class="pd-fold" :class="{ open: helpOpen }">
         <button
           type="button"
@@ -557,7 +669,7 @@ onUnmounted(() => {
             <li><b>休眠中</b>：设备省电休眠，读数暂停；操作一下设备或用顶部「刷新」读取一次会尝试唤醒，恢复后自动继续。</li>
             <li><b>可能休眠·重试中</b>：协议已匹配但这次读不到，通常是省电休眠；操作设备或点「刷新」会重新读取，下次轮询也会重试。</li>
             <li><b>协议未匹配</b>：认得品牌但缺协议档位，电量无法读取；补 <code>brands/&lt;品牌&gt;.toml</code> 后重新读取。</li>
-            <li><b>已断开</b>：设备不在线或读数过期；重新连接后自动恢复，不把旧值当实时值。</li>
+            <li><b>已断开</b>：从未成功读到过电量（设备不在线或协议不匹配）。单次/整轮读失败只会显示「重试中」，不会直接判成断开。</li>
           </ul>
           <p class="pd-fold-foot">
             协议目录：<code>{{ dirLabel || "（未找到 peripherals 目录）" }}</code>
@@ -926,7 +1038,7 @@ onUnmounted(() => {
 .pd-thead,
 .pd-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 126px 172px 88px;
+  grid-template-columns: minmax(0, 1fr) 126px 172px 118px;
   align-items: center;
   gap: var(--sp-3);
   padding: 0 12px;
@@ -1104,8 +1216,21 @@ onUnmounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.pd-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  min-width: 0;
+}
+.pd-block {
+  color: var(--sub);
+  padding: 0 4px;
+}
+.pd-block:hover {
+  color: color-mix(in srgb, var(--danger) 82%, var(--fg));
+}
 .pd-rename {
-  justify-self: end;
   flex: none;
   color: var(--sub);
   padding: 0 6px;
@@ -1232,6 +1357,68 @@ onUnmounted(() => {
 .pd-tips b {
   color: var(--fg);
   font-weight: 600;
+}
+/* 屏蔽管理：只读列表（屏蔽入口在每行的屏蔽菜单里） */
+.pd-block-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.pd-block-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  border-bottom: 1px dashed var(--line);
+  font-size: 11.5px;
+}
+.pd-block-list li:last-child {
+  border-bottom: none;
+}
+.pd-block-name {
+  color: var(--fg);
+}
+/* 单台 / 同族 明确区分（避免两种屏蔽看起来一样） */
+.pd-block-kind {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--sub);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+.pd-block-kind.one {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--accent);
+}
+.pd-block-kind.family {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--line));
+  color: color-mix(in srgb, var(--warn) 82%, var(--fg));
+}
+/* 下拉项：主标题 + 灰色说明（菜单挂在 body 上，需全局选择器） */
+:global(.dd-row) {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.35;
+}
+:global(.dd-main) {
+  font-size: 12px;
+}
+:global(.dd-sub) {
+  color: var(--sub);
+  font-size: 10.5px;
+}
+.pd-block-scope {
+  color: var(--sub);
+}
+.pd-block-list :deep(.el-button) {
+  margin-left: auto;
+}
+.pd-block-empty {
+  margin: 8px 0 0;
+  color: var(--sub);
+  font-size: 11.5px;
 }
 .pd-fold-foot {
   margin: 8px 0 0;

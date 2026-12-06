@@ -748,12 +748,21 @@ pub fn capture_shot(html: String, out: String) -> Result<String, String> {
 }
 
 pub fn usb_test(serial: Option<String>, w: u32, h: u32) -> Result<String, String> {
-    let gui = handoff::gui_running();
+    // 与渲染管线同一套三态判定：接口不可达时不能当成「没运行」去抢设备。
+    let (gui, probe_status) = match handoff::probe() {
+        handoff::GuiProbe::Running { status, .. } => (true, Some(status)),
+        handoff::GuiProbe::NotRunning => (false, None),
+        handoff::GuiProbe::Unreachable(why) => {
+            return Err(format!(
+                "上位机接口不可达：{why}。为避免错误接管，本次未做 USB 测试；请稍后重试或先退出上位机。"
+            ))
+        }
+    };
 
     let target = match serial {
         Some(s) if !s.trim().is_empty() => s.trim().to_string(),
         _ if gui => {
-            let st = handoff::status()?;
+            let st = probe_status.unwrap_or_else(|| json!({}));
             st.get("devices")
                 .and_then(|d| d.as_array())
                 .and_then(|a| {

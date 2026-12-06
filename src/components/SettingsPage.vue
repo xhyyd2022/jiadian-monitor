@@ -15,6 +15,14 @@ import {
   watchProgress,
   unwatchProgress,
 } from "../composables/useLhwsProgress";
+import {
+  lhwsState as lhws,
+  fetchLhwsState,
+  installLhwsState,
+  restartLhwsState,
+  uninstallLhwsState,
+  type LhwsState,
+} from "../composables/useLhwsState";
 import { APP_LICENSE, APP_LICENSE_URL, NOTICES_FILE, OSS_GROUPS } from "../data/third-party";
 import { paneIn } from "../motion";
 
@@ -241,24 +249,8 @@ async function retrySave(): Promise<void> {
 }
 
 // ---- 数据源：LibreHardwareService（第三方组件，MPL-2.0）----
-interface LhwsState {
-  version: string;
-  installed: boolean;
-  running: boolean;
-  /** SCM 里的真实服务状态：notInstalled / stopped / startPending / running / stopPending / paused / unknown */
-  serviceState: string;
-  /** 共享内存是否存在（= 真在发布数据） */
-  publishing: boolean;
-  /** 合并态，界面直接显示：notInstalled / stopped / starting / running / unknown */
-  status: string;
-  /** 上面的中文文案 */
-  statusText: string;
-  source: string;
-  license: string;
-  licenseUrl: string;
-  msi: string | null;
-}
-const lhws = ref<LhwsState | null>(null);
+// 状态来自 useLhwsState 的单例：首页自检弹窗里点「一键安装 / 重新启动」后，
+// 这里的卡片会立刻跟着变，不用切页面手动重新检测。
 const lhwsBusy = ref(false);
 const lhwsMsg = ref("");
 
@@ -299,7 +291,7 @@ function stateHint(s: LhwsState | null): string {
 
 async function refreshLhws() {
   try {
-    lhws.value = await invoke<LhwsState>("lhws_state");
+    await fetchLhwsState();
     lhwsMsg.value = "";
   } catch (e) {
     lhwsMsg.value = String(e);
@@ -311,8 +303,8 @@ async function installLhws() {
   lhwsMsg.value = "";
   watchProgress();
   try {
-    lhws.value = await invoke<LhwsState>("lhws_install");
-    lhwsMsg.value = lhws.value.running ? "" : "安装已完成，但服务还没在发布数据 —— 可点「重新启动」。";
+    const s = await installLhwsState();
+    lhwsMsg.value = s.running ? "" : "安装已完成，但服务还没在发布数据 —— 可点「重新启动」。";
   } catch (e) {
     lhwsMsg.value = `安装失败：${e}`;
   } finally {
@@ -326,7 +318,7 @@ async function restartLhws() {
   lhwsBusy.value = true;
   lhwsMsg.value = "正在重新启动服务（会弹一次 UAC，请确认）…";
   try {
-    lhws.value = await invoke<LhwsState>("lhws_restart");
+    lhws.value = await restartLhwsState();
     lhwsMsg.value = "";
   } catch (e) {
     lhwsMsg.value = String(e);
@@ -346,7 +338,7 @@ async function uninstallLhws() {
   lhwsBusy.value = true;
   lhwsMsg.value = "正在卸载（会弹一次 UAC）…";
   try {
-    lhws.value = await invoke<LhwsState>("lhws_uninstall");
+    lhws.value = await uninstallLhwsState();
     lhwsMsg.value = "已卸载";
   } catch (e) {
     lhwsMsg.value = `卸载失败：${e}`;
