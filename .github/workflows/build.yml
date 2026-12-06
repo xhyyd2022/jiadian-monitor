@@ -123,13 +123,16 @@ jobs:
         shell: pwsh
         run: |
           $tag = "v$env:VERSION"
-          $hit = git ls-remote --tags origin "refs/tags/$tag"
-          if ($hit) {
+          # 直接问远端：annotated tag 用 ^{} 取它指向的 commit，lightweight 取自身。
+          # 不依赖 checkout 是否把 tag 取到本地（默认浅克隆可能没有）。
+          $peeled = git ls-remote origin "refs/tags/$tag^{}"
+          $raw = if ($peeled) { $peeled } else { git ls-remote origin "refs/tags/$tag" }
+          if ($raw) {
             # 允许“先手动打 tag、再跑云端构建”的流程：只要标签指向当前提交就复用。
             # 指向旧提交时必须报错，避免把新产物挂到旧代码的标签上。
-            $tagCommit = (git rev-parse "$tag^{commit}" 2>$null)
+            $tagCommit = ($raw -split "\s+")[0]
             $head = (git rev-parse HEAD)
-            if (-not $tagCommit -or $tagCommit.Trim() -ne $head.Trim()) {
+            if ($tagCommit -ne $head) {
               throw "标签 $tag 已存在，但指向 $tagCommit，不是当前提交 $head。请删除旧标签、移动标签，或提升版本号。"
             }
             Write-Host "标签 $tag 已存在且指向当前提交，复用该标签发版"
