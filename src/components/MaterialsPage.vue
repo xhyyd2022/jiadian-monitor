@@ -61,11 +61,13 @@ interface ThemeVariant {
   page: string;
   width: number | null;
   height: number | null;
+  advanced: boolean;
 }
 interface Theme {
   name: string;
   page: string;
   variants: ThemeVariant[];
+  advanced: boolean;
 }
 
 const { refresh: refreshOnline, openDir: openOnlineDir } = useOnline();
@@ -275,7 +277,15 @@ watch(tab, async () => {
             <div class="theme-rows">
               <div v-for="t in themes" :key="t.name" class="theme-row">
                 <div class="theme-main" :title="themeSummary(t)">
-                  <span class="theme-name">{{ t.name }}</span>
+                  <span class="theme-name">
+                    {{ t.name }}
+                    <span
+                      v-if="t.advanced"
+                      class="adv-tri"
+                      title="使用进阶数据（原始传感器）"
+                      aria-label="使用进阶数据"
+                    ></span>
+                  </span>
                 </div>
                 <div class="theme-sizes">
                   <el-tag
@@ -286,6 +296,12 @@ watch(tab, async () => {
                     :type="v.tag === 'v1p' ? 'success' : v.tag === 'v2' ? 'warning' : 'info'"
                   >
                     {{ variantLabel(v) }}
+                    <span
+                      v-if="v.advanced"
+                      class="adv-tri in-tag"
+                      title="此尺寸使用进阶数据（原始传感器）"
+                      aria-label="使用进阶数据"
+                    ></span>
                   </el-tag>
                 </div>
                 <div class="theme-acts">
@@ -829,5 +845,22 @@ code.path {
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: bottom;
+}
+
+/* 进阶数据三角标 */
+.adv-tri {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  margin-left: 4px;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-bottom: 6px solid var(--accent);
+  vertical-align: 1px;
+  opacity: 0.85;
+}
+.adv-tri.in-tag {
+  margin-left: 5px;
+  vertical-align: 0;
 }
 </style>

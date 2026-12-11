@@ -1,10 +1,10 @@
 # 佳点监控 · 通用 HID（generic）外设协议（TOML，支持注释）
-# 说明：不依赖任何厂商私有协议：HID 标准里 UsagePage 0x0006 / Usage 0x0020 就是 Battery Level，很多键盘、鼠标、手柄会直接报。凡是 index.json 里没登记的设备都会落到这里。
+# 说明：不依赖任何厂商私有协议：HID 标准里 UsagePage 0x0006 / Usage 0x0020 就是 Battery Level，很多键盘、鼠标、手柄会直接报。凡是 index.toml 里没登记的设备都会落到这里。
 # 匹配/帧/校验规则改这里；界面点「刷新」会重新读取。
 
 brand = "generic"
 name = "通用 HID"
-note = "不依赖任何厂商私有协议：HID 标准里 UsagePage 0x0006 / Usage 0x0020 就是 Battery Level，很多键盘、鼠标、手柄会直接报。凡是 index.json 里没登记的设备都会落到这里。"
+note = "不依赖任何厂商私有协议：HID 标准里 UsagePage 0x0006 / Usage 0x0020 就是 Battery Level，很多键盘、鼠标、手柄会直接报。凡是 index.toml 里没登记的设备都会落到这里。"
 default = "hidBattery"
 
 [protocols]

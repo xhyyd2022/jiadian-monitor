@@ -321,6 +321,12 @@ const contrastWarn = computed(() => contrast.value < 4.5);
                 </button>
               </div>
               <span class="seed-hex">{{ seedColor.toUpperCase() }}</span>
+              <button
+                type="button"
+                class="link-btn seed-reset"
+                title="恢复默认主题（标准模式 + 默认种子色）"
+                @click="resetAll"
+              >恢复默认</button>
             </div>
             <p class="ap-hint">选色即生成；要逐项调整请切到高级。</p>
           </div>

@@ -1,10 +1,10 @@
 # 佳点监控 · 迈从（mchose）外设协议（TOML，支持注释）
-# 说明：迈从有好几套互不兼容的协议：A5 V2 Ultra 用短报文 0x11（载荷整体异或 0xFF）、G87 V2 用 65 字节集合、Z75S 用 20 字节且要先校验型号 Token。都靠 index.json 里精确 PID 分派。
+# 说明：迈从有好几套互不兼容的协议：A5 V2 Ultra 用短报文 0x11（载荷整体异或 0xFF）、G87 V2 用 65 字节集合、Z75S 用 20 字节且要先校验型号 Token。都靠 index.toml 里精确 PID 分派。
 # 匹配/帧/校验规则改这里；界面点「刷新」会重新读取。
 
 brand = "mchose"
 name = "迈从"
-note = "迈从有好几套互不兼容的协议：A5 V2 Ultra 用短报文 0x11（载荷整体异或 0xFF）、G87 V2 用 65 字节集合、Z75S 用 20 字节且要先校验型号 Token。都靠 index.json 里精确 PID 分派。"
+note = "迈从有好几套互不兼容的协议：A5 V2 Ultra 用短报文 0x11（载荷整体异或 0xFF）、G87 V2 用 65 字节集合、Z75S 用 20 字节且要先校验型号 Token。都靠 index.toml 里精确 PID 分派。"
 default = "a5v2"
 
 [protocols]

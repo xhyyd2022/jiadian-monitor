@@ -1,3 +1,4 @@
+mod advanced;
 mod api;
 mod theme;
 mod assets;
@@ -160,6 +161,15 @@ fn greet(name: &str) -> String {
 #[tauri::command]
 fn basic_metrics() -> Vec<metrics::BasicMetric> {
     metrics::basic()
+}
+
+/// 导出进阶数据快照（.toml / .txt 内容相同，仅扩展名不同）。
+#[tauri::command]
+async fn advanced_export(path: String) -> Result<serde_json::Value, String> {
+    let (path, bytes) = tauri::async_runtime::spawn_blocking(move || advanced::export_to(&path))
+        .await
+        .map_err(|e| format!("导出失败：{e}"))??;
+    Ok(json!({ "path": path, "bytes": bytes }))
 }
 
 /// 前端把关键动作/结果写进同一个日志文件，方便和后台时序对齐。
@@ -966,6 +976,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             greet,
             basic_metrics,
+            advanced_export,
             log_event,
             open_devtools,
             set_window_theme,

@@ -158,6 +158,24 @@
     ⤵ 别手抄：`python check_material.py 你的.html --emit-manifest` 会打印派生好的清单块，
       或 `python add_manifest.py 你的.html` 直接就地回填（幂等）。清单漏槽 / 字段不符 → 闸门 2.10 判 FAIL。
 
+■ 1.1b 进阶数据（可选，LHS 原始传感器）
+  普通指标（cpu_load / gpu1_temp …）与外设电量已经由上位机处理，**不要**在进阶块里重复申请。
+  只有确实需要 LHS 共享内存里的杂项原始传感器时，才在 `</body>` 前加一个独立块（与 material-manifest 并列）：
+       <script type="application/json" id="advanced-request">
+       { "enabled": true,
+         "all": false,
+         "hardware_types": ["SuperIO"],
+         "sensor_types": ["Fan", "Voltage"],
+         "identifiers": [] }
+       </script>
+  规则：
+  □ enabled=true 且至少有一个条件（或 all=true）才算使用；否则不推送、列表也不显示三角标。
+  □ identifiers 非空时只认精确 identifier，忽略硬件类型/传感器类型。
+  □ 页面还要实现 `window.__setAdvanced = function(data){…}` 才会收到推送；不实现就不会发请求。
+  □ 数据只走独立回调，不进 __setSlot；使用后主题/素材列表名称后会显示三角标。
+  □ 选择条件可先查 `GET /advanced/schema`，别自己猜 identifier。
+
+
 ■ 1.2 文本槽（会变的文字怎么标）
   说明：页面与上位机之间**唯一**的数据通道，全部硬性。
   静态文字（标题 / 单位 / 说明）**直接写死，不加 data-slot**；会变的文字**一律**用

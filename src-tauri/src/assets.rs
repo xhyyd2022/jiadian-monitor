@@ -22,6 +22,8 @@ pub struct Variant {
     pub page: String,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    /// 页面内 `<script id="advanced-request">` 声明了有效的进阶数据范围。
+    pub advanced: bool,
 }
 
 /// 一个主题：`name` 是文件夹名，`page` 是默认页面（供不关心尺寸的调用方使用），
@@ -31,6 +33,8 @@ pub struct Theme {
     pub name: String,
     pub page: String,
     pub variants: Vec<Variant>,
+    /// 任一变体使用进阶数据（首页主题下拉用它画三角标）。
+    pub advanced: bool,
 }
 
 /// `assets/` 目录：exe 同级 → cwd。
@@ -171,6 +175,18 @@ fn dir_tag(sub: &str) -> Option<&'static str> {
     }
 }
 
+/// 页面是否声明了进阶数据：解析 `<script id="advanced-request">` 的 JSON，
+/// 规则与 `/advanced` 过滤共用 `AdvancedRequest::active()`，避免两套判断。
+fn uses_advanced(p: &Path) -> bool {
+    let Ok(s) = fs::read_to_string(p) else { return false };
+    let Some(i) = s.find("id=\"advanced-request\"") else { return false };
+    let Some(start) = s[i..].find('>').map(|x| i + x + 1) else { return false };
+    let Some(end) = s[start..].find("</script>").map(|x| start + x) else { return false };
+    serde_json::from_str::<crate::advanced::AdvancedRequest>(s[start..end].trim())
+        .map(|r| r.active())
+        .unwrap_or(false)
+}
+
 /// 扫一个主题目录，得到它的所有尺寸变体（子目录优先，主题根下的 html 作为兜底）。
 fn scan_variants(name: &str, theme_dir: &Path) -> Vec<Variant> {
     let mut out: Vec<Variant> = Vec::new();
@@ -205,6 +221,7 @@ fn scan_variants(name: &str, theme_dir: &Path) -> Vec<Variant> {
             page: format!("{name}/{sub}/{page}"),
             width: w,
             height: h,
+            advanced: uses_advanced(&full),
         });
     }
 
@@ -219,6 +236,7 @@ fn scan_variants(name: &str, theme_dir: &Path) -> Vec<Variant> {
             page: format!("{name}/{page}"),
             width: w,
             height: h,
+            advanced: uses_advanced(&full),
         });
     }
 
@@ -240,7 +258,8 @@ fn make_theme(name: String, variants: Vec<Variant>) -> Theme {
         .or_else(|| variants.first())
         .map(|v| v.page.clone())
         .unwrap_or_default();
-    Theme { name, page, variants }
+    let advanced = variants.iter().any(|v| v.advanced);
+    Theme { name, page, variants, advanced }
 }
 
 /// 文件是否已在 `assets/<主题名>/…` 里？是则返回主题名。

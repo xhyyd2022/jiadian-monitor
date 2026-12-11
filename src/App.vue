@@ -40,6 +40,7 @@ interface UIOption {
   value: string | number;
   label: string;
   disabled?: boolean;
+  advanced?: boolean;
 }
 
 const appWindow = getCurrentWindow();
@@ -78,6 +79,7 @@ interface ThemeVariant {
   page: string;
   width: number | null;
   height: number | null;
+  advanced: boolean;
 }
 interface Theme {
   /** 主题名 = `assets/` 下的文件夹名（可中文） */
@@ -86,6 +88,8 @@ interface Theme {
   page: string;
   /** 各尺寸变体 */
   variants: ThemeVariant[];
+  /** 任一变体使用进阶数据（原始传感器） */
+  advanced: boolean;
 }
 /** 一台设备（本地物理枚举 + GUI 状态富化） */
 interface DeviceEntry {
@@ -674,6 +678,7 @@ const themeOptions = computed<UIOption[]>(() =>
   themes.value.map((t) => ({
     value: t.name,
     label: `${t.name}${pageOf(t.name) ? "" : "（缺此尺寸）"}`,
+    advanced: t.advanced,
   })),
 );
 /// 设备下拉选项（无设备时保留「无设备」占位）
@@ -1674,7 +1679,15 @@ onUnmounted(() => {
                       :label="t.label"
                       :value="t.value"
                       :disabled="t.disabled"
-                    />
+                    >
+                      <span>{{ t.label }}</span>
+                      <span
+                        v-if="t.advanced"
+                        class="adv-tri"
+                        title="使用进阶数据（原始传感器）"
+                        aria-label="使用进阶数据"
+                      ></span>
+                    </el-option>
                   </el-select>
                   <div v-else-if="onlineLoading && !onlineSources.length" class="online-state">
                     <p class="os-title">正在读取在线素材…</p>
@@ -2954,6 +2967,17 @@ onUnmounted(() => {
 .detail-value.missing {
   color: var(--sub);
 }
+
+/* 进阶数据三角标：不新增图标，跟随强调色 */
+.adv-tri {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  margin-left: 5px;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-bottom: 6px solid var(--accent);
+  vertical-align: 1px;
+  opacity: 0.85;
+}
 </style>
-
-

@@ -417,6 +417,7 @@ fn ensure_panel_webview(app: &AppHandle, url: &str, w: u32, h: u32) -> Result<()
 /// **不需要面板自己写 fetch**。闸门直接用 `file://` 打开（不注入）→ 结果确定。
 ///
 /// **两条数据通道**：`/metrics`（本机硬件指标）+ `/peripherals`（外设电量），
+/// 另有**可选的进阶通道** `/advanced`（全部原始传感器），只在页面实现 `__setAdvanced` 时拉取，
 /// 都经同一段脚本注入到同一个 `__setSlot`，面板侧无感。外设槽名见
 /// `app/MONITOR_METRICS.md` 的「外设」一节（`mouse1_pct` / `kbd1_pct` …）。
 ///
@@ -434,6 +435,9 @@ fn pull_js() -> String {
 var MURL='__BASE__/metrics';
 var UURL='__BASE__/units';
 var PURL='__BASE__/peripherals';
+// 进阶数据是**按需通道**：页面实现 __setAdvanced 才申请推送；未申请就不请求，
+// 避免所有素材都白白拉取几百条杂项传感器。申请后与普通指标同频（1 秒一轮）。
+var AURL='__BASE__/advanced';
 // 单位族：同一族内可换算（×倍数）。规范单位：容量 GB / 显存 MB、速率 KB/s、温度 ℃、功耗 W、时长 s（秒）。
 var BYTES={B:1,KB:1024,MB:1048576,GB:1073741824,TB:1099511627776};
 var RATES={'B/s':1,'KB/s':1024,'MB/s':1048576,'GB/s':1073741824,'KBps':1024,'MBps':1048576};
@@ -575,6 +579,15 @@ function applyPeri(snap){
     if(!seen[k]){ try{window.__setSlot(k,'—');}catch(e){} delete PFED[k]; }
   }
 }
+function post(url,body){
+  var controller=new AbortController();
+  var timeout=setTimeout(function(){controller.abort();},4000);
+  return fetch(url,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(body),signal:controller.signal}).then(function(r){
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    return r.json();
+  }).catch(function(){return null;}).finally(function(){clearTimeout(timeout);});
+}
 function request(url){
   var controller=new AbortController();
   var timeout=setTimeout(function(){controller.abort();},4000);
@@ -600,6 +613,39 @@ var t=setInterval(function(){
     });
   })();
 },100);
+
+// 进阶数据：页面既要有 __setAdvanced 回调，也要在文件里写 advanced-request；
+// 两者都有才申请推送。过滤规则只在后端，脚本只把声明原样 POST。
+function advancedReq(){
+  var el=document.getElementById('advanced-request');
+  if(!el)return null;
+  try{
+    var r=JSON.parse(el.textContent||el.innerText||'{}');
+    if(!r||!r.enabled)return null;
+    // 与后端 AdvancedRequest::active() 同规则；最终过滤仍以后端为准。
+    var on=!!r.all||(Array.isArray(r.hardware_types)&&r.hardware_types.length)||
+           (Array.isArray(r.sensor_types)&&r.sensor_types.length)||
+           (Array.isArray(r.identifiers)&&r.identifiers.length);
+    return on?r:null;
+  }catch(e){return null;}
+}
+function advancedPush(){
+  if(typeof window.__setAdvanced==='function'){
+    var req=advancedReq();
+    window.__advancedRequest=req||null;
+    if(req){
+      post(AURL,req).then(function(d){
+        // 独立存放，不经过 __setSlot；只有申请过的页面才拿这份数据。
+        if(!d)return;
+        window.__advanced=d;
+        if(typeof window.__setAdvanced==='function') window.__setAdvanced(d);
+      });
+    }
+  }
+  // 未申请时只做极轻量的函数/清单检查，不发请求。
+  setTimeout(advancedPush,1000);
+}
+setTimeout(advancedPush,1000);
 })();"#;
     // 基址取「实际在听的回环地址」（IPv4 或 IPv6），不写死 127.0.0.1。
     JS.replace("__BASE__", &crate::api::base_url())

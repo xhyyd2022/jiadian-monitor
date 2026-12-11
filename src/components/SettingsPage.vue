@@ -2,6 +2,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { Icon } from "@iconify/vue";
 import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
+import { ElMessage } from "element-plus";
 import { getVersion } from "@tauri-apps/api/app";
 import { useSettings } from "../composables/useSettings";
 import AppearanceCard from "./settings/AppearanceCard.vue";
@@ -36,6 +38,34 @@ function guardDetail(e: MouseEvent): void {
     return;
   }
   lastDetailAt = now;
+}
+
+/// 导出全部快照：原始传感器 + 标准指标 + 外设电量，静态写入 .toml / .txt。
+const exporting = ref(false);
+async function exportSnapshot(): Promise<void> {
+  const d = new Date();
+  const p2 = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(
+    d.getMinutes(),
+  )}${p2(d.getSeconds())}`;
+  try {
+    const path = await save({
+      title: "导出全部传感器快照",
+      defaultPath: `jiadian-snapshot-${stamp}.toml`,
+      filters: [
+        { name: "TOML", extensions: ["toml"] },
+        { name: "文本", extensions: ["txt"] },
+      ],
+    });
+    if (!path) return;
+    exporting.value = true;
+    const r = await invoke<{ path: string; bytes: number }>("advanced_export", { path });
+    ElMessage.success(`已导出 ${r.bytes} 字节：${r.path}`);
+  } catch (e) {
+    ElMessage.error(`导出失败：${e}`);
+  } finally {
+    exporting.value = false;
+  }
 }
 
 // ---- 设置项（真值在 exe 同级的 settings.ini，见 useSettings.ts）----
@@ -688,6 +718,36 @@ onUnmounted(() => {
             <p>服务未运行时无法读取温度 / 功耗 / 风扇；网络速率与磁盘容量来自系统接口，不受影响。</p>
           </div>
         </details>
+      </el-card>
+
+      <el-card class="set-card" shadow="never">
+        <template #header>
+          <div class="panel-head">
+            <span class="panel-title">
+              <Icon icon="line-md:cloud-alt-download" /><span>进阶数据</span>
+            </span>
+            <span class="head-sub">全部传感器快照</span>
+          </div>
+        </template>
+        <div class="set-row">
+          <div class="row-main">
+            <div class="row-title">导出全部快照</div>
+            <p class="row-desc">
+              把 LHS 共享内存里的全部原始传感器写成一份静态文件；保存时可选
+              <code>.toml</code> 或 <code>.txt</code>，内容相同，含字段说明，便于交给 AI 或排查。
+              普通指标与外设电量仍走现有接口，不重复导出。
+            </p>
+            <p class="row-desc">
+              也可以直接取本机 API：<code>GET http://127.0.0.1:8766/advanced</code>（全量 JSON）；
+              素材申请推送时用 <code>POST</code> 同一路径按 <code>advanced-request</code> 过滤。
+            </p>
+          </div>
+          <div class="row-ctl">
+            <el-button :loading="exporting" @click="exportSnapshot">
+              <Icon icon="line-md:cloud-alt-download" /><span>导出全部快照</span>
+            </el-button>
+          </div>
+        </div>
       </el-card>
     </section>
 

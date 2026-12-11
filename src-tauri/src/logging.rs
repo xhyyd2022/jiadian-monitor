@@ -248,7 +248,7 @@ pub fn init() {
     emit_diagnostic(diagnostic);
 }
 
-fn timestamp() -> String {
+pub(crate) fn timestamp() -> String {
     let mut st = SYSTEMTIME {
         wYear: 0,
         wMonth: 0,

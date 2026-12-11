@@ -14,6 +14,7 @@
 //! - `GET  /version`   → `{ "version": "x.y.z" }`
 //! - `GET  /health`    → `ok`
 //! - `GET  /metrics`   → `BasicMetric[]`（23 项基础指标，规范单位）
+//! - `GET  /advanced`  → 全量原始传感器；`POST /advanced` 按请求过滤；`GET /advanced/schema`
 //! - `GET  /units`     → `{ mode, units }`
 //! - `GET  /settings`  → 全部设置项
 //! - `GET  /devices`   → 设备列表（本地 WinUSB 枚举 + 上位机富化）
@@ -180,6 +181,7 @@ fn handle(mut s: TcpStream) -> std::io::Result<()> {
     let path = first.next().unwrap_or("/").to_string();
     let route = path.split('?').next().unwrap_or("/");
     // 只解析需要的头：Origin 用来把「唤起/退出」限制在本机页面（file:// → Origin: null）。
+    let body = req.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
     let mut origin: Option<String> = None;
     for line in req.lines().skip(1) {
         let Some((k, v)) = line.split_once(':') else { continue };
@@ -191,7 +193,7 @@ fn handle(mut s: TcpStream) -> std::io::Result<()> {
 
     let (status, ctype, body) = {
         let _serial = DISPATCH.lock().unwrap_or_else(|e| e.into_inner());
-        dispatch(&method, route, origin.as_deref())
+        dispatch(&method, route, origin.as_deref(), body)
     };
 
     let head = format!(
@@ -215,7 +217,12 @@ fn control_allowed(origin: Option<&str>) -> bool {
     origin.is_none_or(|o| o.eq_ignore_ascii_case("null"))
 }
 
-fn dispatch(method: &str, route: &str, origin: Option<&str>) -> (&'static str, &'static str, String) {
+fn dispatch(
+    method: &str,
+    route: &str,
+    origin: Option<&str>,
+    body: &str,
+) -> (&'static str, &'static str, String) {
     // 跨域预检（面板 file:// 直接 fetch 用不到，但第三方网页工具会发）
     if method == "OPTIONS" {
         return ("204 No Content", TEXT, String::new());
@@ -234,6 +241,30 @@ fn dispatch(method: &str, route: &str, origin: Option<&str>) -> (&'static str, &
             serde_json::to_string(&crate::metrics::basic()).unwrap_or_else(|_| "[]".into()),
         ),
         ("GET", "/units") => ("200 OK", JSON, crate::units::json()),
+        ("GET", "/advanced") => match crate::advanced::snapshot_json() {
+            Ok(body) => ("200 OK", JSON, body),
+            Err(e) => (
+                "500 Internal Server Error",
+                JSON,
+                serde_json::json!({ "error": e }).to_string(),
+            ),
+        },
+        ("GET", "/advanced/schema") => ("200 OK", JSON, crate::advanced::schema_json()),
+        ("POST", "/advanced") => match serde_json::from_str::<crate::advanced::AdvancedRequest>(body) {
+            Ok(req) => match crate::advanced::filtered_json(&req) {
+                Ok(body) => ("200 OK", JSON, body),
+                Err(e) => (
+                    "500 Internal Server Error",
+                    JSON,
+                    serde_json::json!({ "error": e }).to_string(),
+                ),
+            },
+            Err(e) => (
+                "400 Bad Request",
+                JSON,
+                serde_json::json!({ "error": format!("advanced-request 解析失败：{e}") }).to_string(),
+            ),
+        },
         ("GET", "/settings") => (
             "200 OK",
             JSON,
@@ -305,6 +336,9 @@ fn index() -> String {
             { "method": "GET",  "path": "/health",   "desc": "存活检查（返回 ok）" },
             { "method": "GET",  "path": "/metrics",  "desc": "23 项基础指标（规范单位）" },
             { "method": "GET",  "path": "/units",    "desc": "单位设置 { mode, units }" },
+            { "method": "GET",  "path": "/advanced", "desc": "全部原始传感器快照（JSON，含 meta/help/sensors）" },
+            { "method": "GET",  "path": "/advanced/schema", "desc": "可申请的硬件类型/传感器类型/identifier 列表" },
+            { "method": "POST", "path": "/advanced", "desc": "按 advanced-request 过滤后的原始传感器（body 即请求对象）" },
             { "method": "GET",  "path": "/settings", "desc": "全部设置项" },
             { "method": "GET",  "path": "/devices",  "desc": "设备列表（本地枚举 + 上位机富化）" },
             { "method": "GET",  "path": "/link",     "desc": "USB 接管状态 { open, ready, serial }" },
