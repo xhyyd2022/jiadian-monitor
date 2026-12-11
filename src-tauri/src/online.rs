@@ -550,6 +550,27 @@ mod tests {
     }
 
     #[test]
+    fn advanced_is_parsed_and_preserved() {
+        let d = tmpdir();
+        let mut src = save_in(&d, None, "进阶", "", "https://example.com/a", "").unwrap();
+        // 手动补 [advanced]（界面不写这个段，用户/AI 手改 TOML）
+        let p = d.join(format!("{}.toml", src.id));
+        let mut text = fs::read_to_string(&p).unwrap();
+        text.push_str("\n[advanced]\nenabled = true\nall = false\nhardware_types = [\"SuperIO\"]\nsensor_types = [\"Fan\"]\nidentifiers = []\n");
+        fs::write(&p, text).unwrap();
+        let parsed = parse_source(&src.id, &fs::read_to_string(&p).unwrap()).unwrap();
+        let a = parsed.advanced.clone().expect("advanced");
+        assert!(a.active());
+        // 通过界面保存一次（只改标题），advanced 必须保留
+        src = save_in(&d, Some(src.id.clone()), "进阶 2", "", "https://example.com/a", "").unwrap();
+        let a2 = src.advanced.expect("preserved");
+        assert_eq!(a2.hardware_types, vec!["SuperIO".to_string()]);
+        let out = fs::read_to_string(&p).unwrap();
+        assert!(out.contains("[advanced]"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn save_list_delete_roundtrip() {
         let d = tmpdir();
         let s = save_in(
