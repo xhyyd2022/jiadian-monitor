@@ -17,6 +17,19 @@ export interface OnlineSource {
   url_v1p: string | null;
   /** V2（320×240）版 URL；null / 空串 = 该尺寸没有 */
   url_v2: string | null;
+  /** 手动写在 TOML 里的 [advanced]；只用于列表三角标，数据由在线页面自己请求 */
+  advanced?: {
+    enabled: boolean;
+    all: boolean;
+    hardware_types: string[];
+    sensor_types: string[];
+    identifiers: string[];
+  } | null;
+}
+
+/// 与后端 AdvancedRequest::active() 同规则：enabled 且至少有一个条件。
+export function usesAdvanced(a: OnlineSource["advanced"] | undefined): boolean {
+  return !!a && a.enabled && (a.all || a.hardware_types.length > 0 || a.sensor_types.length > 0 || a.identifiers.length > 0);
 }
 
 /// `online_save` 的参数：前端用 camelCase，Tauri 会映射到 Rust 的 snake_case 形参。

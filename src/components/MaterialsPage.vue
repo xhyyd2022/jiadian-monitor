@@ -282,8 +282,8 @@ watch(tab, async () => {
                     <span
                       v-if="t.advanced"
                       class="adv-tri"
-                      title="使用进阶数据（原始传感器）"
-                      aria-label="使用进阶数据"
+                      title="警告标志：此素材使用进阶数据（原始传感器）"
+                      aria-label="警告标志：使用进阶数据"
                     ></span>
                   </span>
                 </div>
@@ -299,8 +299,8 @@ watch(tab, async () => {
                     <span
                       v-if="v.advanced"
                       class="adv-tri in-tag"
-                      title="此尺寸使用进阶数据（原始传感器）"
-                      aria-label="使用进阶数据"
+                      title="警告标志：此尺寸使用进阶数据（原始传感器）"
+                      aria-label="警告标志：使用进阶数据"
                     ></span>
                   </el-tag>
                 </div>
@@ -847,7 +847,7 @@ code.path {
   vertical-align: bottom;
 }
 
-/* 进阶数据三角标 */
+/* 进阶数据警告标志 */
 .adv-tri {
   display: inline-block;
   width: 0;
@@ -855,7 +855,7 @@ code.path {
   margin-left: 4px;
   border-left: 4px solid transparent;
   border-right: 4px solid transparent;
-  border-bottom: 6px solid var(--accent);
+  border-bottom: 6px solid var(--warn);
   vertical-align: 1px;
   opacity: 0.85;
 }

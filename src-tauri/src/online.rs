@@ -20,6 +20,8 @@ pub struct OnlineSource {
     pub description: String,
     pub url_v1p: Option<String>,
     pub url_v2: Option<String>,
+    /// 手动在 TOML 里写的 `[advanced]`；只用于列表三角标，数据仍由在线页面自己请求。
+    pub advanced: Option<crate::advanced::AdvancedRequest>,
 }
 
 const TITLE_MAX: usize = 40;
@@ -156,12 +158,16 @@ fn parse_source(id: &str, text: &str) -> Result<OnlineSource, String> {
     if url_v1p.is_none() && url_v2.is_none() {
         return Err("至少需要一个 [v1p].url 或 [v2].url".into());
     }
+    let advanced = table.get("advanced").and_then(|v| {
+        toml::to_string(v).ok().and_then(|t| toml::from_str::<crate::advanced::AdvancedRequest>(&t).ok())
+    });
     Ok(OnlineSource {
         id: id.to_string(),
         title,
         description,
         url_v1p,
         url_v2,
+        advanced,
     })
 }
 
@@ -362,12 +368,18 @@ fn save_in(
         }
         None => unique_id(dir, &slugify(title)),
     };
+    let existing = dir.join(format!("{id}.{EXT}"));
+    let advanced = fs::read_to_string(&existing)
+        .ok()
+        .and_then(|t| parse_source(&id, &t).ok())
+        .and_then(|s| s.advanced);
     let src = OnlineSource {
         id: id.clone(),
         title: title.to_string(),
         description: description.to_string(),
         url_v1p,
         url_v2,
+        advanced,
     };
     let text = render_source(&src);
     let dst = dir.join(format!("{id}.{EXT}"));
@@ -399,7 +411,20 @@ fn render_source(src: &OnlineSource) -> String {
     if let Some(url) = &src.url_v2 {
         s.push_str(&format!("\n[v2]\nurl = {}\n", toml_string(url)));
     }
+    if let Some(a) = &src.advanced {
+        s.push_str(&format!(
+            "\n[advanced]\nenabled = {}\nall = {}\n",
+            a.enabled, a.all
+        ));
+        s.push_str(&format!("hardware_types = {}\n", toml_string_array(&a.hardware_types)));
+        s.push_str(&format!("sensor_types = {}\n", toml_string_array(&a.sensor_types)));
+        s.push_str(&format!("identifiers = {}\n", toml_string_array(&a.identifiers)));
+    }
     s
+}
+
+fn toml_string_array(v: &[String]) -> String {
+    format!("[{}]", v.iter().map(|s| toml_string(s)).collect::<Vec<_>>().join(", "))
 }
 
 fn toml_string(s: &str) -> String {

@@ -54,6 +54,9 @@ url = "https://example.com/panel/v2/"
 - `title`：必填，1–40 字符（去首尾空白）。
 - `description`：可选，多行字符串，最长 2000 字符，仅用于界面展示。
 - `[v1p]` / `[v2]`：至少存在一个；每个表里的 `url` 必填。
+- `[advanced]`：可选，**手动写**；只用于列表的「警告标志」，不改变在线页面自己取数的方式。
+  含 `enabled / all / hardware_types / sensor_types / identifiers`，规则与本地 `advanced-request` 相同；
+  在线页面不在 app 的注入范围内，必须自己在 1s 循环里 `POST /advanced`（body 同一份声明）。
 - `url` 允许范围（`online.rs::validate_url`，保存与加载各校验一次）：
   - `https://`：任意站点（云端托管走这条）；
   - `http://`：**仅限本机与局域网私有地址**——`localhost`、`127.0.0.0/8`、`10.0.0.0/8`、

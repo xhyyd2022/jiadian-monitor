@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { Icon } from "@iconify/vue";
 import { ElButton, ElCard, ElForm, ElFormItem, ElInput, ElTag } from "element-plus";
-import { useOnline, type OnlineSource } from "../composables/useOnline";
+import { useOnline, usesAdvanced, type OnlineSource } from "../composables/useOnline";
 
 // 在线素材：内嵌在「素材 → 在线素材」单层标签里。
 // 列表态只显示工具栏 + 列表（或空态）+ 折叠使用说明；编辑态整页切换成表单，
@@ -353,7 +353,15 @@ onUnmounted(() => clearTimeout(listTimer));
                 @click="startEdit(s)"
               >
                 <span class="oi-body">
-                  <span class="oi-title">{{ s.title }}</span>
+                  <span class="oi-title">
+                    {{ s.title }}
+                    <span
+                      v-if="usesAdvanced(s.advanced)"
+                      class="adv-tri"
+                      title="警告标志：此素材使用进阶数据（原始传感器）"
+                      aria-label="警告标志：使用进阶数据"
+                    ></span>
+                  </span>
                   <span class="oi-desc">{{ firstLine(s.description) }}</span>
                 </span>
                 <span class="oi-tags">
@@ -958,5 +966,18 @@ code {
   color: var(--fg);
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
   font-size: 10.5px;
+}
+
+/* 进阶数据警告标志 */
+.adv-tri {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  margin-left: 5px;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-bottom: 6px solid var(--warn);
+  vertical-align: 1px;
+  opacity: 0.85;
 }
 </style>

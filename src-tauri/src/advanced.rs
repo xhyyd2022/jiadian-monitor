@@ -46,7 +46,7 @@ pub struct SensorRow {
 /// 素材在 `<script id="advanced-request">` 里声明的范围。
 ///
 /// 只覆盖原始传感器；普通指标与外设电量不走这里。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AdvancedRequest {
     pub enabled: bool,

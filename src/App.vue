@@ -5,7 +5,7 @@ import { ElMessage } from "element-plus";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon, addCollection } from "@iconify/vue";
 import { useSettings } from "./composables/useSettings";
-import { useOnline, urlFor } from "./composables/useOnline";
+import { useOnline, urlFor, usesAdvanced } from "./composables/useOnline";
 import { useAppearance } from "./composables/useAppearance";
 import {
   lhwsState as srcState,
@@ -716,6 +716,7 @@ const onlineOptions = computed<UIOption[]>(() =>
   onlineSources.value.map((s) => ({
     value: s.id,
     label: `${s.title}${urlFor(s, selTag.value) ? "" : "（缺此尺寸）"}`,
+    advanced: usesAdvanced(s.advanced),
   })),
 );
 /// 素材页导入成功后：重扫主题列表并把新导入主题选上，回首页立即能选。
@@ -1684,8 +1685,8 @@ onUnmounted(() => {
                       <span
                         v-if="t.advanced"
                         class="adv-tri"
-                        title="使用进阶数据（原始传感器）"
-                        aria-label="使用进阶数据"
+                        title="警告标志：此素材使用进阶数据（原始传感器）"
+                        aria-label="警告标志：使用进阶数据"
                       ></span>
                     </el-option>
                   </el-select>
@@ -1712,7 +1713,15 @@ onUnmounted(() => {
                       :label="o.label"
                       :value="o.value"
                       :disabled="o.disabled"
-                    />
+                    >
+                      <span>{{ o.label }}</span>
+                      <span
+                        v-if="o.advanced"
+                        class="adv-tri"
+                        title="警告标志：此素材使用进阶数据（原始传感器）"
+                        aria-label="警告标志：使用进阶数据"
+                      ></span>
+                    </el-option>
                   </el-select>
 
                   <div class="run-status">
@@ -2968,7 +2977,7 @@ onUnmounted(() => {
   color: var(--sub);
 }
 
-/* 进阶数据三角标：不新增图标，跟随强调色 */
+/* 进阶数据警告标志：不新增图标，用告警色三角 */
 .adv-tri {
   display: inline-block;
   width: 0;
@@ -2976,7 +2985,7 @@ onUnmounted(() => {
   margin-left: 5px;
   border-left: 4px solid transparent;
   border-right: 4px solid transparent;
-  border-bottom: 6px solid var(--accent);
+  border-bottom: 6px solid var(--warn);
   vertical-align: 1px;
   opacity: 0.85;
 }
