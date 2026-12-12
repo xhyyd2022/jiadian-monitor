@@ -492,6 +492,14 @@ fn looks_like_peripheral(ep: &hid::Endpoint) -> bool {
     (0xFF00..=0xFFFE).contains(&ep.usage_page) && !matches!(ep.usage_page, 0xFFA0 | 0xFFC0)
 }
 
+/// 本程序自己推屏的目标设备（佳点 V1P / V2，`0x0483:0x66AA` / `0x66AB`）。
+///
+/// 它们也挂着 HID 集合，但既不是外设，也不该被打开——推帧时正占着它。
+/// 以前它们会出现在「未收录的 HID 设备」提示里，用户会以为要给自家屏幕写协议。
+fn is_target_screen(vid: u16, pid: u16) -> bool {
+    vid == 0x0483 && matches!(pid, 0x66AA | 0x66AB)
+}
+
 // ---------------------------------------------------------------- 结果结构
 
 /// 一台识别到的外设。
@@ -566,12 +574,11 @@ impl Reading {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub ok: bool,
-    /// 协议库目录的绝对路径。
+    /// 目录的相对标签，形如 `<程序目录>\peripherals`。
     ///
-    /// **只给程序自己用**（打开目录、排查问题），不要在界面上直接显示：
-    /// 界面用下面的 `dir_label`，免得把本机盘符写进任何呈现给人看的地方。
-    pub dir: String,
-    /// 目录的相对标签，形如 `<程序目录>\peripherals`。界面显示这个。
+    /// 快照里**不放绝对路径**：它经 HTTP API 与 Tauri 命令原样输出，
+    /// 本机盘符与目录会随之进日志、截图和文档。程序内部要用绝对路径时
+    /// 另行调用 [`dir()`]。
     pub dir_label: String,
     /// 当前可执行文件名，界面拼示例命令用。
     pub exe_name: String,
@@ -586,7 +593,6 @@ pub struct Snapshot {
 impl Snapshot {
     const EMPTY: Snapshot = Snapshot {
         ok: false,
-        dir: String::new(),
         dir_label: String::new(),
         exe_name: String::new(),
         poll_ms: 30_000,
@@ -1100,13 +1106,20 @@ struct Poller {
     /// 「PID 命中、VID 没命中」时试出来的结论：`(vid,pid) -> (品牌 key, 档位名)`。
     /// 缓存住就不必每 3 秒重试一遍，设备拔掉后跟着 `devs` 一起清。
     decided: BTreeMap<(u16, u16), (String, String)>,
+    /// 上一次「整轮全失败」告警的时间。连续多轮全失败时只按间隔记日志，
+    /// 否则设备都睡着的时候每轮都刷一条 WARN，日志会被噪音淹没。
+    last_allfail_warn: Option<Instant>,
 }
+
+/// 「整轮全失败」告警的最小间隔。
+const ALLFAIL_WARN_EVERY: Duration = Duration::from_secs(600);
 
 impl Poller {
     fn new() -> Poller {
         Poller {
             devs: BTreeMap::new(),
             decided: BTreeMap::new(),
+            last_allfail_warn: None,
         }
     }
 
@@ -1137,7 +1150,6 @@ impl Poller {
                 return snap;
             }
         };
-        snap.dir = ld.dir.to_string_lossy().to_string();
         snap.dir_label = dir_label(&ld.dir);
         snap.exe_name = exe_name();
         // 电量变化很慢：默认/最小 30 秒一轮；每轮打开设备读一次就关闭（Drop），
@@ -1184,6 +1196,10 @@ impl Poller {
         let mut unmatched: BTreeMap<DevKey, Vec<&hid::Endpoint>> = BTreeMap::new();
         for ep in &endpoints {
             if ep.input_len == 0 && ep.output_len == 0 && ep.feature_len == 0 {
+                continue;
+            }
+            // 自家屏幕设备：别当外设、别开会它（推帧正占着）。
+            if is_target_screen(ep.vid, ep.pid) {
                 continue;
             }
             let r = match resolve(&ld, ep) {
@@ -1452,9 +1468,20 @@ impl Poller {
                     r.asleep_since_ms = None;
                 }
             }
-            crate::logging::warn(&format!(
-                "[peripherals] 本轮 {attempted} 台设备全部读取失败，按系统级瞬断处理（不累计休眠、不标断开）"
-            ));
+            // 设备都睡着的时候每轮都会走到这里：只按间隔记 WARN，避免刷屏。
+            let due = self
+                .last_allfail_warn
+                .map(|t| t.elapsed() >= ALLFAIL_WARN_EVERY)
+                .unwrap_or(true);
+            if due {
+                self.last_allfail_warn = Some(Instant::now());
+                crate::logging::warn(&format!(
+                    "[peripherals] 本轮 {attempted} 台设备全部读取失败，按系统级瞬断处理（不累计休眠、不标断开；同类提示 10 分钟内不再重复）"
+                ));
+            }
+        } else {
+            // 有一台读成功就重置，下一次真的全失败时立刻能看见告警。
+            self.last_allfail_warn = None;
         }
 
         // 品牌认得但协议不匹配的设备：照样列出来，电量留空、原因写清楚。
@@ -1512,6 +1539,10 @@ impl Poller {
         // 用户根本分不清「没插上 / 没收录 / 被厂商软件占着」。这里汇总成一行提示，只做展示，不参与读数。
         let mut unknown: BTreeMap<(u16, u16), String> = BTreeMap::new();
         for ep in &endpoints {
+            // 自家屏幕同样不算「未收录的外设」，别让它出现在提示里。
+            if is_target_screen(ep.vid, ep.pid) {
+                continue;
+            }
             let dk = key_of(ep);
             if chosen.contains_key(&dk) || unmatched.contains_key(&dk) {
                 continue;
@@ -1873,12 +1904,17 @@ pub fn dump_text() -> String {
 
 /// `--peripherals-selftest`：用每份协议自带的 `sample` 回放，返回 (检查数, 失败明细)。
 pub fn selftest() -> (usize, Vec<String>) {
-    let mut checked = 0usize;
-    let mut fails: Vec<String> = Vec::new();
     let ld = match load_cached() {
         Ok(l) => l,
         Err(e) => return (0, vec![e]),
     };
+    selftest_loaded(&ld)
+}
+
+/// 对一份已加载的协议库回放全部 `sample`。与目录怎么找到无关，单元测试直接传数据目录。
+fn selftest_loaded(ld: &Loaded) -> (usize, Vec<String>) {
+    let mut checked = 0usize;
+    let mut fails: Vec<String> = Vec::new();
     for r in ld.errors.clone() {
         fails.push(r);
     }
@@ -1976,8 +2012,13 @@ mod tests {
 
     #[test]
     fn all_samples_pass() {
-        let (checked, fails) = selftest();
-        assert!(checked > 0, "没有任何 sample 可回放");
+        // 不走 dir()：release 构建里它不含源码目录这一候选，会找不到协议库。
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("peripherals");
+        let ld = load_dir(&dir).expect("TOML 协议库应能加载");
+        let (checked, fails) = selftest_loaded(&ld);
+        assert!(checked >= 30, "回放条数异常：{checked}");
         assert!(fails.is_empty(), "回放失败：{fails:#?}");
     }
 

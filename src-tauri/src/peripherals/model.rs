@@ -545,7 +545,7 @@ mod tests {
         let p = data_dir().join("index.toml");
         let src = std::fs::read_to_string(&p)
             .unwrap_or_else(|e| panic!("读不到 {}：{e}", p.display()));
-        serde_json::from_str(&src).unwrap_or_else(|e| panic!("{} 解析失败：{e}", p.display()))
+        toml::from_str(&src).unwrap_or_else(|e| panic!("{} 解析失败：{e}", p.display()))
     }
 
     #[test]
@@ -566,7 +566,7 @@ mod tests {
             let p = data_dir().join(&r.file);
             let src = std::fs::read_to_string(&p)
                 .unwrap_or_else(|e| panic!("读不到 {}：{e}", p.display()));
-            let bf: BrandFile = serde_json::from_str(&src)
+            let bf: BrandFile = toml::from_str(&src)
                 .unwrap_or_else(|e| panic!("{} 解析失败：{e}", p.display()));
             assert_eq!(&bf.brand, key, "{} 的 brand 字段与 index key 不符", r.file);
             assert!(!bf.protocols.is_empty(), "{} 没有协议档位", r.file);
@@ -587,7 +587,7 @@ mod tests {
             let r = &idx.brands[&d.brand];
             let p = data_dir().join(&r.file);
             let src = std::fs::read_to_string(&p).unwrap();
-            let bf: BrandFile = serde_json::from_str(&src).unwrap();
+            let bf: BrandFile = toml::from_str(&src).unwrap();
             let name = d
                 .protocol
                 .clone()

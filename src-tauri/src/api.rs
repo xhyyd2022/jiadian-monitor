@@ -169,21 +169,84 @@ fn serve(listener: TcpListener) {
     }
 }
 
+/// 请求头上限。正常请求头只有几百字节，超过即判为异常请求。
+const MAX_HEAD_BYTES: usize = 16 * 1024;
+/// 请求体上限。`POST /advanced` 的 `advanced-request` 会带一批 `identifier`，
+/// 几百条也只有几十 KB，1 MiB 足够；超过按 `413` 回应。
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+
+/// 从连接读出一个完整请求，返回 `(请求头, 请求体)`；超限时返回状态行文本。
+///
+/// **不能只读一次就当请求读完了**：TCP 不保证请求头和请求体落在同一段数据里，
+/// 也不保证一次 `read` 就是全部内容。以前这里只读一次（最多 4096 字节），
+/// 请求体晚到一点就被当成空请求体，超过 4 KB 的请求体则被截断，
+/// 两种情况都会让 `POST /advanced` 解析失败并直接断开连接。
+/// 所以先读到空行（请求头结束），再按 `Content-Length` 把请求体读完。
+fn read_request(s: &mut TcpStream) -> Result<(String, String), &'static str> {
+    const SEP: &[u8] = b"\r\n\r\n";
+    let mut req: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 4096];
+    let head_end = loop {
+        if let Some(p) = req.windows(SEP.len()).position(|w| w == SEP) {
+            break p + SEP.len();
+        }
+        if req.len() > MAX_HEAD_BYTES {
+            return Err("431 Request Header Fields Too Large");
+        }
+        // 对方在请求头发完之前就关闭：按已收到的内容处理。
+        // 读超时或连接出错：按 408 回应。
+        let n = s.read(&mut buf).map_err(|_| "408 Request Timeout")?;
+        if n == 0 {
+            break req.len();
+        }
+        req.extend_from_slice(&buf[..n]);
+    };
+    let head = String::from_utf8_lossy(&req[..head_end]).into_owned();
+    let content_length = head
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    if content_length > MAX_BODY_BYTES {
+        return Err("413 Payload Too Large");
+    }
+    while req.len() < head_end + content_length {
+        let n = s.read(&mut buf).map_err(|_| "408 Request Timeout")?;
+        if n == 0 {
+            break;
+        }
+        req.extend_from_slice(&buf[..n]);
+    }
+    let body = String::from_utf8_lossy(&req[head_end..]).into_owned();
+    Ok((head, body))
+}
+
 fn handle(mut s: TcpStream) -> std::io::Result<()> {
     // 本地空连接不能永久占用串行 API 线程；不改变指标采样或并发模型。
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
     s.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let mut buf = [0u8; 4096];
-    let n = s.read(&mut buf)?;
-    let req = String::from_utf8_lossy(&buf[..n]);
-    let mut first = req.lines().next().unwrap_or("").split_whitespace();
+    let (head, body) = match read_request(&mut s) {
+        Ok(r) => r,
+        Err(status) => {
+            // 超限请求：按状态行回应后关闭，不进入派发。
+            let msg = format!("{{\"error\":\"{status}\"}}");
+            let _ = respond(&mut s, status, TEXT, &msg);
+            return Ok(());
+        }
+    };
+    let mut first = head.lines().next().unwrap_or("").split_whitespace();
     let method = first.next().unwrap_or("GET").to_string();
     let path = first.next().unwrap_or("/").to_string();
     let route = path.split('?').next().unwrap_or("/");
     // 只解析需要的头：Origin 用来把「唤起/退出」限制在本机页面（file:// → Origin: null）。
-    let body = req.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
     let mut origin: Option<String> = None;
-    for line in req.lines().skip(1) {
+    for line in head.lines().skip(1) {
         let Some((k, v)) = line.split_once(':') else { continue };
         if k.trim().eq_ignore_ascii_case("origin") {
             origin = Some(v.trim().to_string());
@@ -193,9 +256,12 @@ fn handle(mut s: TcpStream) -> std::io::Result<()> {
 
     let (status, ctype, body) = {
         let _serial = DISPATCH.lock().unwrap_or_else(|e| e.into_inner());
-        dispatch(&method, route, origin.as_deref(), body)
+        dispatch(&method, route, origin.as_deref(), &body)
     };
+    respond(&mut s, status, ctype, &body)
+}
 
+fn respond(s: &mut TcpStream, status: &str, ctype: &str, body: &str) -> std::io::Result<()> {
     let head = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {ctype}\r\n\
@@ -295,7 +361,7 @@ fn dispatch(
         ),
         // 外设电量：品牌 / 型号 / 电量 / 充电状态。数据来自后台轮询线程的快照。
         ("GET", "/peripherals") => ("200 OK", JSON, crate::peripherals::json().to_string()),
-        // 触发一次立刻重新读盘并轮询（协议 JSON 改完不用重启程序）。
+        // 触发一次立刻重新读盘并轮询（协议 TOML 改完不用重启程序）。
         ("POST", "/peripherals/refresh") => {
             crate::peripherals::refresh();
             ("200 OK", TEXT, "refreshing".to_string())
@@ -344,10 +410,103 @@ fn index() -> String {
             { "method": "GET",  "path": "/link",     "desc": "USB 接管状态 { open, ready, serial }" },
             { "method": "GET",  "path": "/themes",   "desc": "素材主题列表" },
             { "method": "GET",  "path": "/peripherals", "desc": "外设（鼠标/键盘/耳机）显示名、型号、电量、休眠状态" },
-            { "method": "POST", "path": "/peripherals/refresh", "desc": "重新读协议 JSON 并立刻轮询一轮" },
+            { "method": "POST", "path": "/peripherals/refresh", "desc": "重新读协议 TOML 并立刻轮询一轮" },
             { "method": "POST", "path": "/app/show", "desc": "唤起主窗口" },
             { "method": "POST", "path": "/app/quit", "desc": "归还设备后退出" }
         ]
     })
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn head_for(body_len: usize) -> Vec<u8> {
+        format!(
+            "POST /advanced HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\
+             Content-Length: {body_len}\r\n\r\n"
+        )
+        .into_bytes()
+    }
+
+    /// 起一对回环连接：客户端按 `parts` 分几次发送（每段之间停 `gap`），服务端用 `read_request` 读。
+    fn round_trip(parts: Vec<Vec<u8>>, gap: Duration) -> Result<(String, String), &'static str> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = thread::spawn(move || {
+            let mut c = TcpStream::connect(addr).unwrap();
+            for p in parts {
+                c.write_all(&p).unwrap();
+                c.flush().unwrap();
+                thread::sleep(gap);
+            }
+            // 服务端读完之前不关闭连接
+            thread::sleep(Duration::from_millis(500));
+        });
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let got = read_request(&mut s);
+        client.join().unwrap();
+        got
+    }
+
+    fn post(body: &str, gap: Duration) -> Result<(String, String), &'static str> {
+        let body = body.as_bytes().to_vec();
+        let h = head_for(body.len());
+        if gap.is_zero() {
+            let mut one = h.clone();
+            one.extend_from_slice(&body);
+            round_trip(vec![one], Duration::ZERO)
+        } else {
+            round_trip(vec![h, body], gap)
+        }
+    }
+
+    #[test]
+    fn request_head_and_body_in_one_segment() {
+        let (h, b) = post(r#"{"enabled":true}"#, Duration::ZERO).unwrap();
+        assert!(h.starts_with("POST /advanced HTTP/1.1\r\n"));
+        assert_eq!(b, r#"{"enabled":true}"#);
+    }
+
+    #[test]
+    fn request_body_arrives_in_a_later_segment() {
+        // 以前只读一次：请求体晚到就被当成空请求体，POST /advanced 因此解析失败。
+        for gap_ms in [15u64, 150] {
+            let expected = r#"{"enabled":true,"identifiers":["/amdcpu/0/clock/0"]}"#;
+            let (h, b) = post(expected, Duration::from_millis(gap_ms))
+                .unwrap_or_else(|e| panic!("间隔 {gap_ms}ms：{e}"));
+            assert!(h.contains(&format!("Content-Length: {}", expected.len())));
+            assert_eq!(b, expected);
+        }
+    }
+
+    #[test]
+    fn request_body_larger_than_one_read() {
+        // 以前一次最多读 4096 字节，超过就被截断。
+        let body = format!(
+            r#"{{"enabled":true,"identifiers":[{}]}}"#,
+            (0..400).map(|i| format!("\"/amdcpu/0/clock/{i}\"")).collect::<Vec<_>>().join(",")
+        );
+        assert!(body.len() > 4096);
+        let (_, b) = post(&body, Duration::ZERO).unwrap();
+        assert_eq!(b, body);
+        let (_, b) = post(&body, Duration::from_millis(20)).unwrap();
+        assert_eq!(b, body);
+    }
+
+    #[test]
+    fn request_without_body() {
+        let (_, b) = round_trip(vec![b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n".to_vec()], Duration::ZERO)
+            .unwrap();
+        assert_eq!(b, "");
+    }
+
+    #[test]
+    fn body_over_limit_is_rejected() {
+        let big = vec![b' '; MAX_BODY_BYTES + 1];
+        let e = post(std::str::from_utf8(&big).unwrap(), Duration::ZERO).unwrap_err();
+        assert_eq!(e, "413 Payload Too Large");
+    }
 }

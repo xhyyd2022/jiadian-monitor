@@ -41,9 +41,7 @@ interface Reading {
 }
 interface Snapshot {
   ok: boolean;
-  /// 目录的绝对路径（程序自己用，界面不显示）
-  dir: string;
-  /// 目录的相对标签，如 `<程序目录>\\peripherals`，界面显示这个
+  /// 目录的相对标签，如 `<程序目录>\\peripherals`；快照里不带绝对路径
   dirLabel: string;
   /// 当前可执行文件名，示例命令用它
   exeName: string;
@@ -66,6 +64,15 @@ const dirLabel = ref("");
 const exeName = ref("");
 
 const devices = computed(() => snap.value?.devices ?? []);
+/// 第一轮还没跑完时 `updatedMs` 是 0：此时说「没有识别到外设」会误导（设备其实还在读）。
+const emptyTitle = computed(() => {
+  const s = snap.value;
+  if (!s || s.updatedMs === 0) return "正在读取外设…";
+  if (!s.ok) return "协议库读取失败，暂时无法列出设备";
+  return "没有识别到已收录的外设";
+});
+/// 只有真正跑完一轮（拿到 updatedMs）才显示「插上设备」这类引导。
+const emptySettled = computed(() => !!snap.value && snap.value.updatedMs > 0);
 /// 已屏蔽列表（后端随快照给出）：设备名 = 同型号全部；`名字@短指纹` = 单只
 const blockedKeys = computed(() => snap.value?.blocked ?? []);
 const blockedOpen = ref(false);
@@ -621,13 +628,13 @@ onUnmounted(() => {
       </div>
 
       <div v-else class="pd-empty">
-        <Icon :icon="snap && !snap.ok ? 'line-md:close-circle' : 'line-md:monitor-off'" class="pd-empty-ic" />
-        <p class="pd-empty-t">{{ snap && !snap.ok ? "协议库读取失败，暂时无法列出设备" : "没有识别到已收录的外设" }}</p>
-        <p class="pd-empty-s">
+        <Icon :icon="snap && !snap.ok && emptySettled ? 'line-md:close-circle' : 'line-md:monitor-off'" class="pd-empty-ic" />
+        <p class="pd-empty-t">{{ emptyTitle }}</p>
+        <p v-if="emptySettled" class="pd-empty-s">
           插上鼠标 / 键盘 / 耳机；或在 <code>peripherals/index.toml</code> 的 devices 里补一条 VID/PID。
           协议细节见下方「高级：协议与设备详情」。
         </p>
-        <el-button v-if="!snap || snap.ok" @click="openDir">
+        <el-button v-if="emptySettled && snap?.ok" @click="openDir">
           <Icon icon="line-md:folder" /><span>打开协议目录</span>
         </el-button>
       </div>

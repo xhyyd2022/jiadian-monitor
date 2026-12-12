@@ -129,10 +129,13 @@ export const LIGHT_DEFAULT: Palette = {
   warn: "#d97706",
 };
 
+/** 出厂默认种子色，对应 `styles.css` 里的默认配色。 */
+export const DEFAULT_SEED = "#619aff";
+
 function defaultConfig(): ThemeConfig {
   return {
     name: "自定义主题",
-    seed: "#619aff",
+    seed: DEFAULT_SEED,
     mode: "standard",
     algorithm: "tonal",
     image: "",
@@ -261,7 +264,14 @@ function generateFromSeed(seed: string): void {
 }
 
 function setSeed(value: string | null | undefined): void {
-  if (value && isHex(value)) generateFromSeed(value);
+  if (!value || !isHex(value)) return;
+  // 默认色点走「恢复出厂配色」，不是用算法从种子生成：
+  // 出厂配色是手调的，从种子生成出来的那套和它对不上，同一个“默认”会有两种样子。
+  if (value.toLowerCase() === DEFAULT_SEED) {
+    resetColors();
+    return;
+  }
+  generateFromSeed(value);
 }
 
 function setMode(value: ColorMode): void {
@@ -281,7 +291,7 @@ function setAlgorithm(value: AlgorithmId): void {
   else applyAppearance();
 }
 
-const seedColor = computed(() => (isHex(config.seed) ? config.seed : "#619aff"));
+const seedColor = computed(() => (isHex(config.seed) ? config.seed : DEFAULT_SEED));
 
 function setColor(key: keyof Palette, value: string | null): void {
   const p = currentPalette.value;
@@ -299,13 +309,35 @@ function resetMode(): void {
   applyAppearance();
 }
 
-function resetAll(): void {
-  config.seed = "#619aff";
+/** 只恢复配色：种子色、算法、标准模式、深/浅两套色板。 */
+function resetColors(): void {
+  config.seed = DEFAULT_SEED;
   config.mode = "standard";
   config.algorithm = "tonal";
   Object.assign(config.dark, DARK_DEFAULT);
   Object.assign(config.light, LIGHT_DEFAULT);
   applyAppearance();
+}
+
+/**
+ * 恢复默认主题：配色、不透明度、背景图都回到默认。
+ * 主题名保留——那是这份主题的标签，不参与“恢复默认”的语义。
+ */
+async function resetAll(): Promise<void> {
+  resetColors();
+  config.opacity = 94;
+  if (config.image || imageUrl.value) {
+    try {
+      await invoke("theme_clear_image");
+    } catch {
+      /* 文件删不掉不影响把配置清空 */
+    }
+    config.image = "";
+    if (imageUrl.value) URL.revokeObjectURL(imageUrl.value);
+    imageUrl.value = "";
+  }
+  applyAppearance();
+  await saveNow();
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -504,6 +536,7 @@ export function useAppearance() {
     setAlgorithm,
     setColor,
     resetMode,
+    resetColors,
     resetAll,
     pickBackground,
     clearBackground,

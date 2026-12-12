@@ -152,9 +152,16 @@ fn open_path(path: &str, overlapped: bool) -> Result<HANDLE, String> {
     };
     if h == INVALID_HANDLE_VALUE || h.is_null() {
         let err = unsafe { GetLastError() };
-        return Err(format!(
-            "打开 HID 设备失败：{err}（5 = 被独占，例如厂商驱动或游戏软件占着）"
-        ));
+        // 文案跟着 errno 走：5（拒绝访问）和 32（共享冲突）都是「被别的程序占着」，
+        // 2 是设备已经拔了。以前不论哪个错误码都写「5 = 被独占」，32 的场景会误导。
+        let hint = match err {
+            5 => "拒绝访问：多半是被厂商驱动或游戏软件独占",
+            32 => "共享冲突：设备正被别的程序占用",
+            2 => "设备已不存在（可能已被拔出）",
+            3 => "路径不对（设备可能已重新枚举）",
+            _ => "系统拒绝打开",
+        };
+        return Err(format!("打开 HID 设备失败：{err}（{hint}）"));
     }
     Ok(h)
 }

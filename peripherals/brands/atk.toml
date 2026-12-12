@@ -132,7 +132,7 @@ max = 10000
 note = "b[8..9] 为电压高/低字节"
 
 [protocols.jm17_32.sample]
-rx = "20 04 00 00 00 02 55 00 0f cd 00 00 00 00 00 00 00"
+rx = "20 04 00 00 00 02 55 00 0f cd 00 00 00 00 00 00 fe"
 
 [protocols.jm17_32.sample.expect]
 battery = 85

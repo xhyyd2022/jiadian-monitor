@@ -234,13 +234,20 @@ ${table(rustAllEntries)}
 
 ## 许可证说明
 
-- **MIT**：保留版权与许可声明即可商用/修改/再分发；完整文本见各包 \`LICENSE\` 或
+随程序发布的版本在包根目录附带 \`licenses/\`，内含 **MIT**、**Apache-2.0**、
+**MPL-2.0** 三种许可全文，供离线查阅与再分发时随附。
+
+- **MIT**：保留版权与许可声明即可商用/修改/再分发；全文见 \`licenses/MIT.txt\` 或
   <https://opensource.org/license/mit>。
-- **Apache-2.0**：保留版权、许可与 NOTICE（如有），并标明修改；完整文本见
-  <https://www.apache.org/licenses/LICENSE-2.0>。
+- **Apache-2.0**：保留版权、许可与 NOTICE（如有），并标明修改；全文见
+  \`licenses/Apache-2.0.txt\` 或 <https://www.apache.org/licenses/LICENSE-2.0>。
 - **MPL-2.0**（LibreHardwareService）：文件级 copyleft，修改其源码需以 MPL-2.0 公开该文件；
-  完整文本见 <https://mozilla.org/MPL/2.0/>。
-- 标注为 \`A OR B\` 的组件可按任一许可使用；本程序按 **MIT** 使用 \`MIT OR Apache-2.0\` 类组件。
+  全文见 \`licenses/MPL-2.0.txt\` 或 <https://mozilla.org/MPL/2.0/>。
+- **BSD-2/3-Clause、ISC、Zlib、Unlicense、Unicode-3.0、CC0-1.0、LLVM-exception**：
+  少量传递依赖使用这些许可，均要求保留版权与许可声明；全文随对应 crate 源码分发
+  （crates.io 上各包的 \`LICENSE*\` 文件），也可在 <https://opensource.org/licenses> 查询。
+- 标注为 \`A OR B\` 的组件可按任一许可使用；本程序按 **MIT**（或 **Apache-2.0**）使用
+  \`MIT OR Apache-2.0\` 类组件，不选用其中的 LGPL / copyleft 分支。
 - 各依赖的版权归其各自作者所有；本文件不改变任何第三方许可条款。
 `;
 

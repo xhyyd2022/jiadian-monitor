@@ -28,6 +28,7 @@ const {
   setAlgorithm,
   setColor,
   resetMode,
+  resetColors,
   resetAll,
   pickBackground,
   clearBackground,
@@ -91,6 +92,8 @@ interface Preset {
   color: string;
 }
 const presets: Preset[] = [
+  // 默认种子色放在第一位：它就是“默认主题”的配色，恢复默认后能直接看到它被选中。
+  { name: "默认", color: "#619aff" },
   { name: "天蓝", color: "#38bdf8" },
   { name: "靛蓝", color: "#6366f1" },
   { name: "薄荷", color: "#10b981" },
@@ -321,12 +324,12 @@ const contrastWarn = computed(() => contrast.value < 4.5);
                 </button>
               </div>
               <span class="seed-hex">{{ seedColor.toUpperCase() }}</span>
-              <button
-                type="button"
-                class="link-btn seed-reset"
-                title="恢复默认主题（标准模式 + 默认种子色）"
+              <el-button
+                size="small"
+                class="seed-reset"
+                title="恢复默认主题：配色、不透明度与背景图都回到默认"
                 @click="resetAll"
-              >恢复默认</button>
+              >恢复默认</el-button>
             </div>
             <p class="ap-hint">选色即生成；要逐项调整请切到高级。</p>
           </div>
@@ -341,12 +344,12 @@ const contrastWarn = computed(() => contrast.value < 4.5);
               <Icon icon="line-md:alert" />
               对比度 {{ contrast.toFixed(1) }}:1，偏低
             </span>
-            <button type="button" class="link-btn reset-mode" @click="resetMode">
+            <el-button size="small" class="reset-mode" @click="resetMode">
               恢复本模式
-            </button>
-            <button type="button" class="link-btn" title="深色、浅色都恢复默认，并回到标准模式" @click="resetAll">
+            </el-button>
+            <el-button size="small" title="深色、浅色都恢复默认，并回到标准模式" @click="resetColors">
               全部恢复
-            </button>
+            </el-button>
           </div>
           <div class="color-grid">
             <label v-for="f in colorFields" :key="f.key" class="color-cell" :title="f.hint">
@@ -845,20 +848,6 @@ const contrastWarn = computed(() => contrast.value < 4.5);
   font-variant-numeric: tabular-nums;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.link-btn {
-  min-height: 24px;
-  padding: 0 3px;
-  border: none;
-  background: transparent;
-  color: var(--accent);
-  font-size: 11px;
-  line-height: 1.4;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.link-btn:hover {
-  text-decoration: underline;
 }
 .bg-content {
   display: flex;
