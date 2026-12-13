@@ -28,27 +28,52 @@ export interface LhwsState {
 /** 当前状态（首页弹窗与设置页卡片共用）。 */
 export const lhwsState = ref<LhwsState | null>(null);
 
-function publish(s: LhwsState): LhwsState {
-  lhwsState.value = s;
+let revision = 0;
+let pendingRead: Promise<LhwsState> | undefined;
+async function request(command: string): Promise<LhwsState> {
+  const reading = command === 'lhws_state';
+  if (!reading) pendingRead = undefined;
+  const ticket = reading ? revision : ++revision;
+  const s = await invoke<LhwsState>(command);
+  if (!s || typeof s.installed !== 'boolean' || typeof s.running !== 'boolean' ||
+      !['running', 'stopped', 'notInstalled', 'starting', 'unknown'].includes(s.status) ||
+      typeof s.statusText !== 'string' || !s.statusText.trim()) {
+    throw new Error('服务状态格式异常，请重新检测');
+  }
+  if (ticket === revision) {
+    if (!reading) {
+      // 操作期间发起的检测也可能迟到，不能覆盖已完成的操作。
+      revision++;
+      pendingRead = undefined;
+    }
+    lhwsState.value = s;
+  }
   return s;
 }
 
 /** 读一次真实状态并同步给所有界面。 */
 export async function fetchLhwsState(): Promise<LhwsState> {
-  return publish(await invoke<LhwsState>("lhws_state"));
+  if (pendingRead) return pendingRead;
+  const read = request("lhws_state");
+  pendingRead = read;
+  try {
+    return await read;
+  } finally {
+    if (pendingRead === read) pendingRead = undefined;
+  }
 }
 
 /** 一键安装（含下载 / 校验 / 提权安装），完成后同步状态。 */
 export async function installLhwsState(): Promise<LhwsState> {
-  return publish(await invoke<LhwsState>("lhws_install"));
+  return request("lhws_install");
 }
 
 /** 重新启动服务（停 → 起 → 等数据就绪），完成后同步状态。 */
 export async function restartLhwsState(): Promise<LhwsState> {
-  return publish(await invoke<LhwsState>("lhws_restart"));
+  return request("lhws_restart");
 }
 
 /** 卸载服务，完成后同步状态。 */
 export async function uninstallLhwsState(): Promise<LhwsState> {
-  return publish(await invoke<LhwsState>("lhws_uninstall"));
+  return request("lhws_uninstall");
 }

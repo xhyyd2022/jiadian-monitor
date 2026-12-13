@@ -32,9 +32,9 @@ const items = [
         >
           <Icon :icon="it.icon" />
           <span>{{ it.label }}</span>
-          <i class="side-ind" aria-hidden="true"></i>
         </button>
       </el-tooltip>
+      <i class="side-ind" aria-hidden="true" :style="{ '--nav-index': items.findIndex(it => it.id === page) }"></i>
     </div>
     <el-tooltip :content="theme === 'dark' ? '切换浅色' : '切换深色'" placement="right" :show-after="260">
       <button type="button" class="side-btn side-theme" @click="$emit('theme')">

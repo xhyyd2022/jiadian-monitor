@@ -1,6 +1,6 @@
 [package]
 name = "jiadian-monitor"
-version = "1.0.3"
+version = "1.0.4"
 description = "把本机实时硬件数据（CPU / 内存 / 磁盘 / 网络 / GPU / 温度 / 风扇）通过 USB 推送到佳点（jiadian）V1P / V2 小屏设备的 Windows 桌面监控程序"
 authors = ["jiadian-monitor contributors"]
 edition = "2024"
@@ -35,7 +35,12 @@ png = "0.18.1"
 base64 = "0.23.1"
 
 
+[target.'cfg(windows)'.dependencies]
+webview2-com = { version = "0.39.1", optional = true }
+windows = { version = "0.62.2", optional = true, features = ["Win32_System_Com", "Win32_UI_Shell"] }
+
 [features]
+webview-bench = ["dep:webview2-com", "dep:windows"]
 # 生产构建：启用后 Tauri 用内嵌的 frontendDist（而非 devUrl 的 localhost）。
 # 不加这个 feature，`cargo build` 会被判成 dev，窗口会去连 vite 开发服务器 → “localhost 拒绝连接”。
 custom-protocol = ["tauri/custom-protocol"]

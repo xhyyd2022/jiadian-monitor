@@ -13,21 +13,23 @@ function reducedMotion(): boolean {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
-/** 新内容淡入并轻微上移；重复调用会从当前位置重新开始，不会叠加。 */
+const entrances = new WeakMap<Element, Animation>();
+
+/** 只接管自己的进入动画；连续切换时不再从透明状态起步。 */
 export function paneIn(el: Element | null | undefined, distance = 5): void {
-  if (!el || reducedMotion()) return;
-  const node = el as HTMLElement;
-  // 只取消同一元素上由本工具启动的动画，避免影响 Element Plus 自己的过渡。
-  for (const anim of node.getAnimations()) {
-    if (anim.effect?.getTiming().duration === DURATION) anim.cancel();
-  }
-  node.animate(
+  if (!el) return;
+  const previous = entrances.get(el);
+  const interrupted = previous?.playState === "running";
+  previous?.cancel();
+  if (reducedMotion() || !el.animate) return;
+  const animation = el.animate(
     [
-      { opacity: 0, transform: `translateY(${distance}px)` },
+      { opacity: interrupted ? 0.9 : 0.68, transform: `translateY(${interrupted ? 1 : distance}px)` },
       { opacity: 1, transform: "translateY(0)" },
     ],
     { duration: DURATION, easing: EASING },
   );
+  entrances.set(el, animation);
 }
 
 /** 切换指示条：只改 transform/width，交给合成器，不触发布局重排。 */

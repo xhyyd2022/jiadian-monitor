@@ -11,6 +11,9 @@ import { invoke } from "@tauri-apps/api/core";
 const theme = ref<"dark" | "light">("dark");
 const devtools = ref(false);
 const autostart = ref(false);
+const startupBusy = ref(false);
+const startupError = ref("");
+const startupKnown = ref(false);
 /// 静默启动：启动时不显示窗口，直接收进托盘。**下次启动生效**。
 const silentStart = ref(false);
 const closeToTray = ref(true);
@@ -62,6 +65,7 @@ const settingKeys = Object.keys(settingRefs) as (keyof Settings)[];
 const revisions = Object.fromEntries(settingKeys.map((key) => [key, 0])) as Record<keyof Settings, number>;
 let applying = false;
 let confirmed: Settings | null = null;
+let failedFields: Partial<Settings> = {};
 let loadPromise: Promise<void> | null = null;
 const saves: { snapshot: Settings; revisions: Record<keyof Settings, number> }[] = [];
 
@@ -111,6 +115,9 @@ function loadSettings(): Promise<void> {
   if (settingsReady.value) return Promise.resolve();
   if (loadPromise) return loadPromise;
   loadPromise = invoke<Settings>("settings_get").then((s) => {
+    if (!s || settingKeys.some(key => typeof s[key] !== typeof settingRefs[key].value)) {
+      throw new Error("设置返回不完整，请检查应用版本");
+    }
     applySettings(s);
     confirmed = snapshot();
     settingsReady.value = true;
@@ -140,6 +147,9 @@ async function drainSaves() {
         for (const key of settingKeys) {
           // 同字段后来又编辑过就保留；后续整份快照中继承的失败值则同步回滚。
           if (revisions[key] === save.revisions[key]) {
+            if (save.snapshot[key] !== accepted[key]) {
+              Object.assign(failedFields, { [key]: save.snapshot[key] });
+            }
             Object.assign(rollback, { [key]: accepted[key] });
           }
           for (const pending of saves) {
@@ -161,6 +171,7 @@ watch(snapshot, (next, previous) => {
   for (const key of settingKeys) {
     if (next[key] !== previous[key]) revisions[key]++;
   }
+  failedFields = {};
   settingsError.value = "";
   saves.push({ snapshot: next, revisions: { ...revisions } });
   void drainSaves();
@@ -171,19 +182,46 @@ watch(theme, () => {
   invoke("set_window_theme", { dark: theme.value === "dark" }).catch(() => {});
 }, { flush: "sync" });
 
+function retrySave() {
+  if (!settingsReady.value || settingsSaving.value || !settingsError.value) return;
+  const next = { ...snapshot(), ...failedFields };
+  for (const key of settingKeys) if (next[key] !== settingRefs[key].value) revisions[key]++;
+  applySettings(next);
+  failedFields = {};
+  settingsError.value = "";
+  saves.push({ snapshot: next, revisions: { ...revisions } });
+  void drainSaves();
+}
+
 async function loadAutostart() {
+  if (startupBusy.value) return;
+  startupBusy.value = true;
+  startupError.value = "";
   try {
-    autostart.value = await invoke<boolean>("autostart_get");
-  } catch {
-    /* 忽略 */
+    const value = await invoke<boolean>("autostart_get");
+    if (typeof value !== "boolean") throw new Error("状态格式异常");
+    autostart.value = value;
+    startupKnown.value = true;
+  } catch (e) {
+    startupKnown.value = false;
+    startupError.value = `读取自启动失败：${e}`;
+  } finally {
+    startupBusy.value = false;
   }
 }
 
 async function toggleAutostart() {
+  if (startupBusy.value || !startupKnown.value) return;
+  startupBusy.value = true;
+  startupError.value = "";
+  const value = autostart.value;
   try {
-    await invoke<string>("autostart_set", { value: autostart.value });
-  } catch {
-    autostart.value = !autostart.value;
+    await invoke<string>("autostart_set", { value });
+  } catch (e) {
+    autostart.value = !value;
+    startupError.value = `修改自启动失败：${e}`;
+  } finally {
+    startupBusy.value = false;
   }
 }
 
@@ -216,6 +254,8 @@ export function useSettings() {
     unitTemp,
     unitDuration,
     loadSettings,
+    retrySave,
+    startupBusy, startupKnown, startupError,
     loadAutostart,
     toggleAutostart,
     openDevtools,

@@ -785,9 +785,16 @@ async function setMode(mode: "local" | "online") {
   pendingName.value = "";
   autoErr.value = "";
   if (mode === "online") {
-    await refreshOnline();
+    // 等待期间可能已停止、换设备或切回本地，旧请求不能重新启动播放。
+    const revision = infoRevision;
+    const refreshed = await refreshOnline();
     // 等 onlineSources 的 watch 把 onlineSelected 落到有效项，否则 canConfirm 会读到空
     await nextTick();
+    if (appDisposed || revision !== infoRevision || themeMode.value !== mode) return;
+    if (!refreshed) {
+      if (onlineError.value && onlineSources.value.length) ElMessage.warning("刷新失败，保留上次读取的在线素材");
+      return;
+    }
   }
   if (applying.value || busy.value || ctlBusy.value) return;
   if (canConfirm.value && (wasActive || hadPickedBefore(mode))) {
@@ -850,6 +857,83 @@ const srcDlg = ref(false);
 const srcBusy = ref(false);
 const srcMsg = ref("");
 
+// 采集服务能发布数据，不代表面板能访问本机接口。检测永不触发提权。
+interface LocalApiState {
+  status: "ready" | "reserved" | "unavailable";
+  message: string;
+}
+const apiIssue = ref<LocalApiState | null>(null);
+const apiDlg = ref(false);
+const apiAction = ref<"check" | "repair" | null>(null);
+const repairFailure = ref("");
+let startupCheck: number | undefined;
+/// 接口异常期间的自动复查定时器：恢复后自己把提示收掉，用户不用手点「重新检测」。
+let apiWatch: number | undefined;
+
+function stopApiWatch() {
+  if (apiWatch) {
+    window.clearInterval(apiWatch);
+    apiWatch = undefined;
+  }
+}
+
+function startApiWatch() {
+  if (apiWatch || appDisposed) return;
+  apiWatch = window.setInterval(() => { void checkLocalApi(true); }, 4000);
+}
+
+/// `silent` = 后台复查：不弹窗、不打扰，只更新状态徽标。
+async function checkLocalApi(silent = false) {
+  if (appDisposed || apiAction.value) return;
+  apiAction.value = "check";
+  if (!silent) repairFailure.value = "";
+  try {
+    const result = await invoke<LocalApiState>("local_api_status");
+    if (appDisposed) return;
+    if (result.status === "ready") {
+      if (apiIssue.value) ElMessage.success("本机数据接口已恢复");
+      apiIssue.value = null;
+      apiDlg.value = false;
+      stopApiWatch();
+      return;
+    }
+    apiIssue.value = result;
+    startApiWatch();
+  } catch (error) {
+    if (appDisposed) return;
+    apiIssue.value = { status: "unavailable", message: `检测失败：${error}` };
+    startApiWatch();
+  } finally {
+    apiAction.value = null;
+  }
+  if (silent) return;
+  // 两项自检同时失败时，等采集服务弹窗关闭再提示端口问题。
+  if (!srcDlg.value) apiDlg.value = true;
+}
+
+async function repairLocalApi() {
+  if (apiAction.value || apiIssue.value?.status !== "reserved" || repairFailure.value) return;
+  apiAction.value = "repair";
+  try {
+    const result = await invoke<LocalApiState>("local_api_repair");
+    if (appDisposed) return;
+    if (result.status !== "ready") {
+      apiIssue.value = result;
+      repairFailure.value = result.message || "端口 8766 仍不可用。";
+      startApiWatch();
+      return;
+    }
+    apiIssue.value = null;
+    apiDlg.value = false;
+    stopApiWatch();
+    ElMessage.success("本机数据接口已恢复");
+  } catch (error) {
+    repairFailure.value = String(error);
+  } finally {
+    apiAction.value = null;
+  }
+}
+
 /// 弹窗标题：把"没装"和"装了但没跑"分开说清楚
 function srcTitle(s: LhwsState | null): string {
   if (!s) return "LibreHardwareService 不可用";
@@ -884,9 +968,9 @@ async function checkDataSource() {
   try {
     const en = await invoke<{ lhws: boolean }>("data_sources");
     if (!en.lhws) return;
-    const s = await fetchLhwsState();
-    srcState.value = s;
-    if (!s.running) {
+    await fetchLhwsState();
+    const s = srcState.value;
+    if (s && s.status !== 'running') {
       srcMsg.value = "";
       srcDlg.value = true;
       logEvent(`数据源自检：LibreHardwareService status=${s.status}（service=${s.serviceState} publishing=${s.publishing}）→ 弹窗引导`);
@@ -921,13 +1005,17 @@ async function restartDataSource() {
   srcBusy.value = true;
   srcMsg.value = "正在重新启动服务（会弹一次 UAC，请确认）…";
   try {
-    srcState.value = await restartLhwsState();
+    const s = await restartLhwsState();
+    if (s.status !== 'running') {
+      srcMsg.value = `尚未就绪：${s.statusText}。请稍后重新检测。`;
+      return;
+    }
     srcMsg.value = "";
     srcDlg.value = false;
     logEvent("数据源已重新启动");
     refresh();
   } catch (e) {
-    srcMsg.value = String(e);
+    srcMsg.value = `重启失败：${e}`;
     // 失败也要拉一次真实状态，别让弹窗显示过期信息
     try {
       await fetchLhwsState();
@@ -939,11 +1027,15 @@ async function restartDataSource() {
   }
 }
 
+const srcChecking = ref(false);
 async function recheckDataSource() {
+  if (srcBusy.value || srcChecking.value) return;
+  srcChecking.value = true;
   try {
-    const s = await fetchLhwsState();
-    srcState.value = s;
-    if (s.running) {
+    await fetchLhwsState();
+    const s = srcState.value;
+    if (!s) return;
+    if (s.status === 'running') {
       srcDlg.value = false;
       srcMsg.value = "";
       logEvent("数据源已就绪（重新检测）");
@@ -952,7 +1044,9 @@ async function recheckDataSource() {
       srcMsg.value = `仍未就绪：${s.statusText}。`;
     }
   } catch (e) {
-    srcMsg.value = String(e);
+    srcMsg.value = `检测失败：${e}`;
+  } finally {
+    srcChecking.value = false;
   }
 }
 
@@ -1194,6 +1288,7 @@ const devbarHint = computed(() => {
 });
 const canStartNow = computed(
   () => !renderActive.value && !applying.value && !busy.value && !ctlBusy.value
+    && !(themeMode.value === "online" && onlineLoading.value)
     && canChoose.value && canConfirm.value && !!selSerial.value,
 );
 /** 预览卡底部（一行）：主题名 · 来源 · 机型 · 分辨率 */
@@ -1357,6 +1452,7 @@ async function applyConfig() {
   const serial = selSerial.value;
   const revision = infoRevision;
   const args = { serial, brightness: bright.value, rotation: rot.value, followOff: followOff.value };
+  if (applyFailMsg.value) infoMsg.value = "";
   ctlBusy.value = true;
   try {
     await withTimeout(invoke("device_apply_config", args), 20000, "下发配置");
@@ -1494,8 +1590,10 @@ onMounted(async () => {
     finally { if (intent.current(initialToken)) busy.value = false; }
   }
   if (appDisposed) return;
-  // 数据源自检：等启动流程安定后再查，LibreHardwareService 不在跑就弹窗引导
-  setTimeout(checkDataSource, 2500);
+  startupCheck = window.setTimeout(async () => {
+    await checkDataSource();
+    await checkLocalApi();
+  }, 2500);
   // 最小化/遮挡时不拉指标：每秒一次 IPC 在后台没有意义；恢复可见立刻补一次。
   visibilityHandler = () => {
     if (document.visibilityState === "visible") void refresh();
@@ -1530,6 +1628,8 @@ onMounted(async () => {
 });
 onUnmounted(() => {
   appDisposed = true;
+  if (startupCheck) clearTimeout(startupCheck);
+  stopApiWatch();
   intent.dispose();
   session.dispose();
   previewRenderer.dispose();
@@ -1623,7 +1723,11 @@ onUnmounted(() => {
                   <template #header>
                     <div class="card-head">
                       <span class="card-title">屏幕预览</span>
-                      <span class="run-badge" :class="previewBadgeTone" :title="`播放状态：${previewBadge}`">
+                      <button v-if="apiIssue && !linkReconnecting" type="button" class="run-badge warn"
+                        title="查看本机数据接口问题" @click="apiDlg = true">
+                        <span class="b-dot" aria-hidden="true"></span>数据异常<Icon icon="line-md:chevron-right" />
+                      </button>
+                      <span v-else class="run-badge" :class="previewBadgeTone" :title="`播放状态：${previewBadge}`">
                         <span class="b-dot" aria-hidden="true"></span>{{ previewBadge }}
                       </span>
                     </div>
@@ -1654,7 +1758,7 @@ onUnmounted(() => {
                     v-model="themeMode"
                     class="mode-switch"
                     aria-label="主题来源"
-                    :disabled="applying"
+                    :disabled="busy || ctlBusy || applying"
                     @change="onModeChange"
                   >
                     <el-radio-button value="local">
@@ -1669,7 +1773,7 @@ onUnmounted(() => {
                     v-if="themeMode === 'local'"
                     v-model="selected"
                     class="theme-select"
-                    :disabled="busy || applying"
+                    :disabled="busy || ctlBusy || applying"
                     placeholder="无主题"
                     aria-label="选择本地素材"
                     @change="onThemePicked"
@@ -1693,6 +1797,10 @@ onUnmounted(() => {
                   <div v-else-if="onlineLoading && !onlineSources.length" class="online-state">
                     <p class="os-title">正在读取在线素材…</p>
                   </div>
+                  <div v-else-if="onlineError && !onlineSources.length" class="online-state" role="alert">
+                    <p class="os-title" :title="onlineError">读取在线素材失败</p>
+                    <button type="button" class="os-link" @click="setMode('online')">重新读取 ›</button>
+                  </div>
                   <div v-else-if="!onlineSources.length" class="online-state">
                     <p class="os-title">还没有在线素材</p>
                     <p class="os-note">在线素材用网址显示，添加到「素材 → 在线素材」后回到这里即可选用。</p>
@@ -1702,7 +1810,7 @@ onUnmounted(() => {
                     v-else
                     v-model="onlineSelected"
                     class="theme-select"
-                    :disabled="busy || applying || !onlineSources.length"
+                    :disabled="busy || ctlBusy || applying || onlineLoading || !onlineSources.length"
                     placeholder="无在线素材"
                     aria-label="选择在线素材"
                     @change="onThemePicked"
@@ -1767,7 +1875,7 @@ onUnmounted(() => {
 
                 <el-card shadow="never" class="panel display-card">
                   <template #header>
-                    <div class="card-head"><span class="card-title">显示控制</span></div>
+                    <div class="card-head"><span class="card-title" role="status">{{ ctlBusy ? '显示控制 · 正在应用…' : '显示控制' }}</span></div>
                   </template>
                   <div class="ctl-row">
                     <span class="ctl-label" :title="`原始值 ${bright} / 255`">亮度 {{ brightPct }}%</span>
@@ -1894,7 +2002,7 @@ onUnmounted(() => {
                     :aria-controls="`perf-detail-${ci}-${gi}`"
                     @click="togglePerf(g.title)"
                   >
-                    <Icon :icon="perfOpen[g.title] ? 'line-md:chevron-up' : 'line-md:chevron-down'" aria-hidden="true" />
+                    <Icon icon="line-md:chevron-down" aria-hidden="true" />
                     <span>详情 · {{ g.details.length }} 项</span>
                   </button>
                   <div v-show="perfOpen[g.title]" :id="`perf-detail-${ci}-${gi}`" class="detail-list">
@@ -1910,7 +2018,7 @@ onUnmounted(() => {
           </div>
 
           <!-- ============ 外设 ============ -->
-          <PeripheralsPage v-show="page === 'peripherals'" />
+          <PeripheralsPage v-show="page === 'peripherals'" :active="page === 'peripherals'" />
 
           <!-- ============ 素材 / 设置 ============ -->
           <MaterialsPage
@@ -1920,7 +2028,7 @@ onUnmounted(() => {
             @go-home="goPage('home')"
             @apply-theme="applyThemeFromMaterials"
           />
-          <SettingsPage v-show="page === 'settings'" />
+          <SettingsPage v-show="page === 'settings'" :api-issue="!!apiIssue" @check-api="checkLocalApi" @show-api="apiDlg = true" />
         </div>
       </main>
     </div>
@@ -1938,31 +2046,60 @@ onUnmounted(() => {
         </div>
         <div class="dr">
           <span class="dk">分辨率</span>
-          <span class="dv">{{ info.width }}×{{ info.height }}</span>
+          <span class="dv">{{ info.width && info.height ? `${info.width}×${info.height}` : '—' }}</span>
         </div>
         <div class="dr">
           <span class="dk">Flash</span>
-          <span class="dv">{{ info.flash_model || info.flash_id }} · {{ info.flash_mbit }} Mbit</span>
+          <span class="dv">{{ info.flash_model || info.flash_id || '—' }}{{ info.flash_mbit != null ? ` · ${info.flash_mbit} Mbit` : '' }}</span>
         </div>
         <div class="dr">
           <span class="dk">可存帧数</span>
-          <span class="dv">{{ info.frames }}（动画区 {{ info.anim_mb }} MB）</span>
+          <span class="dv">{{ info.frames ?? '—' }}{{ info.anim_mb != null ? `（动画区 ${info.anim_mb} MB）` : '' }}</span>
         </div>
         <div class="dr">
           <span class="dk">电压</span>
-          <span class="dv">{{ info.millivolts }} mV</span>
+          <span class="dv">{{ info.millivolts != null ? `${info.millivolts} mV` : '—' }}</span>
         </div>
       </div>
       <div v-else class="dev-empty">
         <Icon icon="line-md:monitor-off" aria-hidden="true" />
-        <p class="de-title">未发现设备</p>
-        <p class="de-note">设备未连接或尚未读取到信息。请插好设备后点「刷新设备」重试。</p>
+        <p class="de-title">{{ infoMsg === '读取中…' ? '正在读取设备信息' : selSerial ? '暂未获取设备信息' : '未发现设备' }}</p>
+        <p v-if="infoMsg !== '读取中…'" class="de-note">请确认设备连接后点「刷新设备」重试。</p>
       </div>
       <p v-if="infoMsg" class="dev-msg" :class="{ bad: infoMsg !== '读取中…' }">{{ infoMsg }}</p>
       <template #footer>
         <div class="dialog-actions">
           <el-button :disabled="busy || ctlBusy" @click="devDlg = false">关闭</el-button>
           <el-button type="primary" :disabled="busy || ctlBusy" @click="refreshDevices">刷新设备</el-button>
+        </div>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="apiDlg"
+      :title="repairFailure ? '本机数据接口修复失败' : apiIssue?.status === 'reserved' ? 'Windows 已保留端口 8766' : '本机数据接口不可用'"
+      width="460px"
+      :close-on-click-modal="false"
+      :close-on-press-escape="!apiAction"
+      :show-close="!apiAction"
+    >
+      <div class="api-message" role="status">
+        <p v-if="repairFailure" class="hint bad" role="alert">{{ repairFailure }}</p>
+        <p v-else-if="apiAction === 'repair'">请在 Windows 提示中确认授权。重启 WinNAT 后将自动检测端口 8766。</p>
+        <template v-else-if="apiIssue?.status === 'reserved'">
+          <p>面板无法获取实时数据。点击「一键修复」后，程序将临时申请一次管理员权限，重启 WinNAT 服务并重新检测。</p>
+          <p>重启服务可能短暂中断 WSL、Docker 等虚拟网络的连接。</p>
+        </template>
+        <p v-else>{{ apiIssue?.message }}</p>
+      </div>
+      <template #footer>
+        <div class="dialog-actions">
+          <el-button :disabled="!!apiAction" @click="apiDlg = false">{{ repairFailure ? '关闭' : '稍后' }}</el-button>
+          <el-button :disabled="apiAction === 'repair'" :loading="apiAction === 'check'" @click="checkLocalApi">重新检测</el-button>
+          <el-button v-if="apiIssue?.status === 'reserved' && !repairFailure" type="primary"
+            :disabled="apiAction === 'check'" :loading="apiAction === 'repair'" @click="repairLocalApi">
+            {{ apiAction === 'repair' ? '修复中…' : '一键修复' }}
+          </el-button>
         </div>
       </template>
     </el-dialog>
@@ -1974,6 +2111,7 @@ onUnmounted(() => {
       width="520px"
       class="src-dialog"
       :close-on-click-modal="false"
+      @closed="apiDlg = !!apiIssue"
     >
       <p class="hint">{{ srcTip(srcState) }}</p>
       <div v-if="lhwsProg?.active" class="prog">
@@ -2007,16 +2145,17 @@ onUnmounted(() => {
         <div class="dialog-actions">
           <el-button
             v-if="srcState?.status === 'notInstalled'"
+            :disabled="srcChecking"
             type="primary"
             :loading="srcBusy"
             @click="installDataSource"
           >
             {{ srcBusy ? "安装中…" : "一键安装" }}
           </el-button>
-          <el-button v-else type="primary" :loading="srcBusy" @click="restartDataSource">
+          <el-button v-else-if="srcState?.status === 'stopped' || srcState?.status === 'starting'" type="primary" :disabled="srcChecking" :loading="srcBusy" @click="restartDataSource">
             {{ srcBusy ? "处理中…" : "重新启动" }}
           </el-button>
-          <el-button :disabled="srcBusy" @click="recheckDataSource">重新检测</el-button>
+          <el-button :disabled="srcBusy" :loading="srcChecking" @click="recheckDataSource">重新检测</el-button>
           <el-button :disabled="srcBusy" @click="srcDlg = false">稍后</el-button>
         </div>
       </template>
@@ -2136,6 +2275,7 @@ onUnmounted(() => {
   flex: none;
   border-radius: 50%;
   background: var(--sub);
+  transition: background-color 160ms ease, box-shadow 180ms ease;
 }
 .devbar .dot.ok,
 .run-status .dot.ok {
@@ -2295,6 +2435,19 @@ onUnmounted(() => {
 }
 
 /* ---------- 首页：屏幕预览 ---------- */
+.api-message p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.api-message p + p {
+  margin-top: 8px;
+}
+button.run-badge {
+  cursor: pointer;
+  min-height: 24px;
+}
 .run-badge {
   margin-left: auto;
   flex: none;
@@ -2938,6 +3091,16 @@ onUnmounted(() => {
 }
 .detail-toggle svg {
   font-size: 13px;
+  transition: transform 160ms ease-out;
+}
+.detail-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .detail-toggle[aria-expanded="true"] + .detail-list {
+    animation: detail-enter 140ms ease-out;
+  }
+  @keyframes detail-enter {
+    from { opacity: .55; transform: translateY(-2px); }
+  }
 }
 .detail-list {
   display: flex;

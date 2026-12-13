@@ -29,7 +29,8 @@ export interface OnlineSource {
 
 /// 与后端 AdvancedRequest::active() 同规则：enabled 且至少有一个条件。
 export function usesAdvanced(a: OnlineSource["advanced"] | undefined): boolean {
-  return !!a && a.enabled && (a.all || a.hardware_types.length > 0 || a.sensor_types.length > 0 || a.identifiers.length > 0);
+  return a?.enabled === true && (a.all === true || [a.hardware_types, a.sensor_types, a.identifiers]
+    .some((items) => Array.isArray(items) && items.length > 0));
 }
 
 /// `online_save` 的参数：前端用 camelCase，Tauri 会映射到 Rust 的 snake_case 形参。
@@ -75,6 +76,7 @@ function normalize(raw: OnlineSource | null | undefined): OnlineSource | null {
     description: text(raw.description),
     url_v1p: urlOrNull(raw.url_v1p),
     url_v2: urlOrNull(raw.url_v2),
+    advanced: raw.advanced ?? null,
   };
 }
 
@@ -104,7 +106,8 @@ async function refresh(): Promise<boolean> {
     const raw = await invoke<OnlineSource[]>("online_list");
     if (token !== revision) return false;
     const next: OnlineSource[] = [];
-    for (const item of Array.isArray(raw) ? raw : []) {
+    if (!Array.isArray(raw)) throw new Error("列表格式异常，请刷新重试");
+    for (const item of raw) {
       const src = normalize(item);
       if (src) next.push(src);
     }
@@ -124,20 +127,29 @@ async function refresh(): Promise<boolean> {
 
 /// 保存（新建 id = null / 覆盖已有）。成功后就地刷新共享列表，「首页」在线下拉立即可见。
 /// 校验与错误提示交给调用方（OnlinePage）—— 这里只把后端错误原样抛出去。
-async function save(draft: OnlineDraft): Promise<void> {
-  await invoke("online_save", {
+async function save(draft: OnlineDraft): Promise<string | null> {
+  const saved = normalize(await invoke<OnlineSource>("online_save", {
     id: draft.id,
     title: draft.title,
     description: draft.description,
     urlV1p: draft.urlV1p,
     urlV2: draft.urlV2,
-  });
+  }));
+  // 以落盘回执为准，即使随后重扫失败，也能看到本次写入。
+  if (saved) {
+    const index = sources.value.findIndex((item) => item.id === saved.id);
+    const next = sources.value.slice();
+    next[index < 0 ? next.length : index] = saved;
+    sources.value = next;
+  }
   await refresh();
+  return saved?.id ?? draft.id;
 }
 
 /// 删除一条，成功后刷新共享列表。
 async function remove(id: string): Promise<void> {
   await invoke("online_delete", { id });
+  sources.value = sources.value.filter((item) => item.id !== id);
   await refresh();
 }
 

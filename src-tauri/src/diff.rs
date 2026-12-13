@@ -45,6 +45,9 @@ pub fn dirty_rects(prev: &[u8], cur: &[u8], w: usize, h: usize) -> Vec<(usize, u
     if prev.len() != cur.len() || prev.len() != w * h * 2 {
         return vec![(0, 0, w, h)];
     }
+    if prev == cur {
+        return Vec::new();
+    }
     let cols = w.div_ceil(TILE_W);
     let rows = h.div_ceil(TILE_H);
 
@@ -55,18 +58,21 @@ pub fn dirty_rects(prev: &[u8], cur: &[u8], w: usize, h: usize) -> Vec<(usize, u
     for ty in 0..rows {
         let y0 = ty * TILE_H;
         let y1 = (y0 + TILE_H).min(h);
-        for tx in 0..cols {
+        'tile: for tx in 0..cols {
             let x0 = tx * TILE_W;
             let x1 = (x0 + TILE_W).min(w);
             let mut sum: u32 = 0;
-            let mut count: u32 = 0;
-            let mut spike = false;
+            // 均值分母始终包含未变像素；相同的行段无需逐像素展开。
+            let count = (x1 - x0) * (y1 - y0);
             for y in y0..y1 {
                 let row = y * w * 2;
+                let span = row + x0 * 2..row + x1 * 2;
+                if prev[span.clone()] == cur[span] {
+                    continue;
+                }
                 for x in x0..x1 {
                     let o = row + x * 2;
                     if prev[o] == cur[o] && prev[o + 1] == cur[o + 1] {
-                        count += 1;
                         continue;
                     }
                     let (pr, pg, pb) = unpack(prev[o], prev[o + 1]);
@@ -76,16 +82,14 @@ pub fn dirty_rects(prev: &[u8], cur: &[u8], w: usize, h: usize) -> Vec<(usize, u
                     let db = pb.abs_diff(cb);
                     sum += (dr + dg + db) as u32;
                     if max3(dr, dg, db) > PIXEL_SPIKE {
-                        spike = true;
+                        // 命中显著像素即确定该块；后续 tight_bbox 仍扫描整个候选框。
+                        mask[ty * cols + tx] = true;
+                        continue 'tile;
                     }
-                    count += 1;
                 }
             }
-            if count == 0 {
-                continue;
-            }
             let mean = sum as f32 / (count as f32 * 3.0);
-            if spike || mean > TILE_MEAN {
+            if mean > TILE_MEAN {
                 mask[ty * cols + tx] = true;
             }
         }
@@ -95,7 +99,7 @@ pub fn dirty_rects(prev: &[u8], cur: &[u8], w: usize, h: usize) -> Vec<(usize, u
     }
 
     // ② 贪心网格分解
-    let mut g = mask.clone();
+    let mut g = mask;
     let mut tile_rects: Vec<(usize, usize, usize, usize)> = Vec::new();
     for ty in 0..rows {
         let mut tx = 0;
@@ -183,11 +187,15 @@ fn tight_bbox(
             if prev[o] == cur[o] && prev[o + 1] == cur[o + 1] {
                 continue;
             }
-            let (pr, pg, pb) = unpack(prev[o], prev[o + 1]);
-            let (cr, cg, cb) = unpack(cur[o], cur[o + 1]);
-            let md = max3(pr.abs_diff(cr), pg.abs_diff(cg), pb.abs_diff(cb));
-            if md <= TIGHT_DIFF {
-                continue;
+            // 565 展开后最小非零步长为绿色的 4。阈值更小时，不同像素一定入框。
+            // 阈值为常量，编译器会移除不可达分支；将来调高时仍保留精确判定。
+            if TIGHT_DIFF >= 4 {
+                let (pr, pg, pb) = unpack(prev[o], prev[o + 1]);
+                let (cr, cg, cb) = unpack(cur[o], cur[o + 1]);
+                let md = max3(pr.abs_diff(cr), pg.abs_diff(cg), pb.abs_diff(cb));
+                if md <= TIGHT_DIFF {
+                    continue;
+                }
             }
             any = true;
             minx = minx.min(x);
@@ -220,6 +228,16 @@ mod tests {
         let o = (y * W + x) * 2;
         buf[o] = (v >> 8) as u8;
         buf[o + 1] = v as u8;
+    }
+
+    #[test]
+    fn spike_does_not_hide_later_changes_in_partial_tile() {
+        let (w, h) = (21, 11);
+        let prev = vec![0; w * h * 2];
+        let mut cur = prev.clone();
+        cur[(8 * w + 16) * 2] = 0xff;
+        cur[(10 * w + 20) * 2] = 0xff;
+        assert_eq!(dirty_rects(&prev, &cur, w, h), vec![(16, 8, 5, 3)]);
     }
 
     #[test]

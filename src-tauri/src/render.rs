@@ -341,11 +341,38 @@ impl Cdp {
 pub fn png_to_rgb565(png_bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
     let mut reader = decoder.read_info().map_err(|e| format!("PNG 解析失败：{e}"))?;
-    let (iw, ih) = {
-        let i = reader.info();
-        (i.width, i.height)
-    };
-    let mut buf = vec![0u8; (iw as usize * ih as usize * 4).max(4)];
+    let info = reader.info();
+    let (w, h) = (info.width, info.height);
+    if info.bit_depth != png::BitDepth::Eight {
+        return Err(format!("不支持的 PNG 位深：{:?}", info.bit_depth));
+    }
+    // Chromium 截图为非交错 PNG。直接消费解码器借出的行，不再分配整屏 RGBA。
+    if !info.interlaced && info.animation_control.is_none() {
+        let channels = match info.color_type {
+            png::ColorType::Rgb => 3,
+            png::ColorType::Rgba => 4,
+            other => return Err(format!("不支持的 PNG 颜色类型：{other:?}")),
+        };
+        let len = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(2))
+            .filter(|&n| n <= 16 * 1024 * 1024).ok_or("PNG 尺寸过大")?;
+        let mut out = vec![0; len];
+        for dst in out.chunks_exact_mut(w as usize * 2) {
+            let row = reader.next_row().map_err(|e| format!("PNG 解码失败：{e}"))?
+                .ok_or("PNG 行数不足")?;
+            if row.data().len() != w as usize * channels { return Err("PNG 行宽不符".into()); }
+            if channels == 3 {
+                pack_row::<3>(row.data(), dst);
+            } else {
+                pack_row::<4>(row.data(), dst);
+            }
+        }
+        // 读完 IDAT 尾部，不能把最后一行之后的校验错误当成成功。
+        reader.next_row().map_err(|e| format!("PNG 解码失败：{e}"))?;
+        return Ok((out, w, h));
+    }
+    // 交错图需要重建完整扫描线，沿用整帧路径。
+    let size = reader.output_buffer_size().filter(|&n| n <= 32 * 1024 * 1024).ok_or("PNG 尺寸过大")?;
+    let mut buf = vec![0u8; size];
     let info = reader
         .next_frame(&mut buf)
         .map_err(|e| format!("PNG 解码失败：{e}"))?;
@@ -376,7 +403,12 @@ fn write565(out: &mut [u8], i: usize, r: u8, g: u8, b: u8) {
     out[i * 2 + 1] = v as u8;
 }
 
-#[allow(dead_code)] // 像素打包工具，暂未接入
+fn pack_row<const N: usize>(src: &[u8], dst: &mut [u8]) {
+    for (px, pair) in src.chunks_exact(N).zip(dst.chunks_exact_mut(2)) {
+        pair.copy_from_slice(&pack565(px[0], px[1], px[2]));
+    }
+}
+
 #[inline]
 fn pack565(r: u8, g: u8, b: u8) -> [u8; 2] {
     let v = ((r as u16 & 0xF8) << 8) | ((g as u16 & 0xFC) << 3) | (b as u16 >> 3);

@@ -1,6 +1,6 @@
 //! Windows HID 访问层（hid.dll + setupapi）。
 //!
-//! 和 `winusb.rs` 分工不同：本模块只服务「外设电量」——枚举 HID 集合、读厂商/产品名、
+//! 和 `winusb.rs` 分工不同：本模块只服务「外设电量」——枚举 HID 集合、按需读产品名、
 //! 发 Feature / Output 报告、做带超时的 Input 读。小屏设备走 WinUSB（见 `winusb.rs`），两条路互不相干。
 //!
 //! 两个关键实现选择：
@@ -9,31 +9,38 @@
 //!    句柄带 `FILE_FLAG_OVERLAPPED` 时它们会失败；而 `ReadFile` 想要超时又必须用重叠句柄。
 //!    所以：`feature` 句柄同步、`io` 句柄重叠，各干各的。
 //! 2. **同 VID 常有多个集合**（鼠标 7 字节、键盘 20 字节、厂商私有 64 字节），必须按
-//!    `UsagePage / Usage / 各报告长度` 精确区分。这里把端点能力全部暴露给 JSON 的 `match` 判定。
+//!    `UsagePage / Usage / 各报告长度` 精确区分。这里把端点能力全部暴露给 TOML 的 `match` 判定。
 
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-    SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
-    SetupDiGetDeviceInterfaceDetailW, SetupDiGetDevicePropertyW, HDEVINFO,
-    SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W, SP_DEVINFO_DATA,
-    DIGCF_DEVICEINTERFACE, DIGCF_PRESENT,
+    CM_Get_DevNode_PropertyW, CM_Get_Parent, CM_NOTIFY_ACTION, CM_NOTIFY_EVENT_DATA,
+    CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE, CM_Register_Notification, CR_SUCCESS,
+    DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HCMNOTIFICATION, HDEVINFO, SP_DEVICE_INTERFACE_DATA,
+    SP_DEVICE_INTERFACE_DETAIL_DATA_W, SP_DEVINFO_DATA, SetupDiDestroyDeviceInfoList,
+    SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
+    SetupDiGetDevicePropertyW,
 };
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
-    HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid,
-    HidD_GetManufacturerString, HidD_GetPreparsedData, HidD_GetProductString,
-    HidD_GetSerialNumberString, HidD_SetFeature, HidP_GetCaps, HIDD_ATTRIBUTES, HIDP_CAPS,
+    HIDD_ATTRIBUTES, HIDP_CAPS, HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature,
+    HidD_GetHidGuid, HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidP_GetCaps,
     PHIDP_PREPARSED_DATA,
 };
-use windows_sys::Win32::Devices::Properties::DEVPROPTYPE;
+use windows_sys::Win32::Devices::Properties::{
+    DEVPKEY_Device_BusReportedDeviceDesc, DEVPKEY_Device_ContainerId, DEVPKEY_Device_FriendlyName,
+    DEVPKEY_Device_LastArrivalDate, DEVPROP_TYPE_FILETIME, DEVPROP_TYPE_GUID, DEVPROP_TYPE_STRING,
+};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
-    DEVPROPKEY, ERROR_IO_PENDING,
+    CloseHandle, DEVPROPKEY, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_EXISTING,
+    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile,
+    WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
@@ -42,11 +49,13 @@ const ERROR_NO_MORE_ITEMS: u32 = 259;
 const WAIT_OBJECT_0: u32 = 0;
 const WAIT_TIMEOUT: u32 = 258;
 
-/// 一个 HID 集合的静态能力，用于和 JSON 的 `match` 比对。
+/// 一个 HID 集合的静态能力，用于和 TOML 的 `match` 比对。
 #[allow(dead_code)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Endpoint {
     pub path: String,
+    /// Windows 设备最近接入时间（FILETIME），0 表示系统未提供。
+    pub arrival: u64,
     pub vid: u16,
     pub pid: u16,
     pub version: u16,
@@ -80,26 +89,20 @@ fn to_wide(s: &str) -> Vec<u16> {
         .collect()
 }
 
-/// `DEVPKEY_Device_ContainerId`：Windows 给「一只物理设备」分配的 GUID，
-/// 同一只鼠标的鼠标/键盘/厂商集合共享同一个值，两只同型号鼠标则不同。
-///
-/// 手动写出这个键（而不是开 `Win32_Devices_Properties` 的常量）是为了少开一个 feature；
-/// fmtid/pid 取自 Windows SDK 的 `devpkey.h`。
-const DEVPKEY_DEVICE_CONTAINERID: DEVPROPKEY = DEVPROPKEY {
-    fmtid: windows_sys::core::GUID::from_u128(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c),
-    pid: 2,
-};
-
-/// 查一个设备实例的 ContainerId；查不到（老系统、受限句柄）返回空串。
-fn device_container_id(set: HDEVINFO, info: &SP_DEVINFO_DATA) -> String {
-    let mut kind: DEVPROPTYPE = 0;
-    let mut buf = [0u8; 16];
+fn property<const N: usize>(
+    set: HDEVINFO,
+    info: &SP_DEVINFO_DATA,
+    key: &DEVPROPKEY,
+    expected: u32,
+) -> Option<[u8; N]> {
+    let mut kind = 0;
+    let mut buf = [0u8; N];
     let mut need: u32 = 0;
     let ok = unsafe {
         SetupDiGetDevicePropertyW(
             set,
             info,
-            &DEVPKEY_DEVICE_CONTAINERID,
+            key,
             &mut kind,
             buf.as_mut_ptr(),
             buf.len() as u32,
@@ -107,9 +110,14 @@ fn device_container_id(set: HDEVINFO, info: &SP_DEVINFO_DATA) -> String {
             0,
         )
     };
-    if ok == 0 || need != 16 {
+    (ok != 0 && kind == expected && need as usize == N).then_some(buf)
+}
+
+fn device_container_id(set: HDEVINFO, info: &SP_DEVINFO_DATA) -> String {
+    let Some(buf) = property::<16>(set, info, &DEVPKEY_Device_ContainerId, DEVPROP_TYPE_GUID)
+    else {
         return String::new();
-    }
+    };
     let d1 = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
     let d2 = u16::from_le_bytes([buf[4], buf[5]]);
     let d3 = u16::from_le_bytes([buf[6], buf[7]]);
@@ -119,22 +127,51 @@ fn device_container_id(set: HDEVINFO, info: &SP_DEVINFO_DATA) -> String {
     )
 }
 
-/// 读 HID 字符串描述符（UTF-16LE）。
-fn hid_string(file: HANDLE, which: u8) -> String {
+fn wide_string(buf: &[u16]) -> String {
+    let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len]).trim().to_string()
+}
+
+/// 仅查系统已有的 PnP 属性。USB 复合设备的产品名通常在 HID 节点的直接父节点上。
+fn pnp_product(devinst: u32) -> String {
+    fn text(node: u32, key: &DEVPROPKEY) -> Option<String> {
+        let mut buf = [0u16; 256];
+        let mut size = std::mem::size_of_val(&buf) as u32;
+        let mut kind = 0;
+        let rc = unsafe {
+            CM_Get_DevNode_PropertyW(node, key, &mut kind, buf.as_mut_ptr().cast(), &mut size, 0)
+        };
+        if rc != CR_SUCCESS || kind != DEVPROP_TYPE_STRING {
+            return None;
+        }
+        let name = wide_string(&buf);
+        (!name.is_empty()).then_some(name)
+    }
+    text(devinst, &DEVPKEY_Device_BusReportedDeviceDesc)
+        .or_else(|| {
+            let mut parent = 0;
+            if unsafe { CM_Get_Parent(&mut parent, devinst, 0) } != CR_SUCCESS {
+                return None;
+            }
+            text(parent, &DEVPKEY_Device_BusReportedDeviceDesc)
+        })
+        .or_else(|| text(devinst, &DEVPKEY_Device_FriendlyName))
+        .unwrap_or_default()
+}
+
+/// 仅供需要 productLike 的后台任务调用。部分接收器一次会阻塞数秒，发现阶段禁止调用。
+pub(super) fn read_product(ep: &Endpoint) -> String {
+    let Some(file) = open_query(&ep.path) else {
+        return String::new();
+    };
     let mut buf = [0u16; 128];
     let len_bytes = (buf.len() * 2) as u32;
     let ok = unsafe {
-        match which {
-            0 => HidD_GetManufacturerString(file, buf.as_mut_ptr() as *mut c_void, len_bytes),
-            1 => HidD_GetProductString(file, buf.as_mut_ptr() as *mut c_void, len_bytes),
-            _ => HidD_GetSerialNumberString(file, buf.as_mut_ptr() as *mut c_void, len_bytes),
-        }
+        let ok = HidD_GetProductString(file, buf.as_mut_ptr().cast(), len_bytes);
+        CloseHandle(file);
+        ok
     };
-    if !ok {
-        return String::new();
-    }
-    let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-    String::from_utf16_lossy(&buf[..len]).trim().to_string()
+    if ok { wide_string(&buf) } else { String::new() }
 }
 
 fn open_path(path: &str, overlapped: bool) -> Result<HANDLE, String> {
@@ -207,7 +244,7 @@ fn endpoint_of(
         if !HidD_GetAttributes(file, &mut attrs) {
             return None;
         }
-        // 0 权限句柄上 PreparsedData / 字符串描述符可能拿不到：拿不到就退化成
+        // 0 权限句柄上 PreparsedData 可能拿不到：拿不到就退化成
         // 「只有 VID:PID」的端点，也照样列出来，不静默丢掉。
         let mut usage_page = 0u16;
         let mut usage = 0u16;
@@ -237,19 +274,131 @@ fn endpoint_of(
             input_len,
             output_len,
             feature_len,
-            product: hid_string(file, 1),
-            manufacturer: hid_string(file, 0),
-            serial: hid_string(file, 2),
             container,
             open_error,
+            ..Endpoint::default()
         })
     }
 }
 
-/// 枚举本机所有 HID 集合。单个集合打开失败只跳过，不影响整体。
-pub fn list_endpoints() -> Result<Vec<Endpoint>, String> {
+fn hid_guid() -> windows_sys::core::GUID {
     let mut guid = windows_sys::core::GUID::from_u128(0);
     unsafe { HidD_GetHidGuid(&mut guid) };
+    guid
+}
+
+// 进程级订阅，回调只递增计数，不触碰轮询线程状态，不做任何 I/O。
+static CHANGES: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "system" fn on_change(
+    _: HCMNOTIFICATION,
+    _: *const c_void,
+    _: CM_NOTIFY_ACTION,
+    _: *const CM_NOTIFY_EVENT_DATA,
+    _: u32,
+) -> u32 {
+    CHANGES.fetch_add(1, Ordering::Relaxed);
+    0
+}
+
+fn watch_interfaces() {
+    static WATCHING: OnceLock<()> = OnceLock::new();
+    WATCHING.get_or_init(|| {
+        let mut filter = CM_NOTIFY_FILTER {
+            cbSize: std::mem::size_of::<CM_NOTIFY_FILTER>() as u32,
+            FilterType: CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
+            ..Default::default()
+        };
+        filter.u.DeviceInterface.ClassGuid = hid_guid();
+        let mut handle = std::ptr::null_mut();
+        // 注册失败不影响扫描，调用方有周期性兜底。进程退出时由系统释放订阅。
+        unsafe {
+            CM_Register_Notification(&filter, std::ptr::null(), Some(on_change), &mut handle)
+        };
+    });
+}
+
+struct Present {
+    path: String,
+    container: String,
+    devinst: u32,
+    // 同一路径在两次扫描间拔出又插入时，设备节点编号也可能被 Windows 复用。
+    arrival: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Discovery {
+    endpoints: BTreeMap<String, Endpoint>,
+    seen: usize,
+    scanned: usize,
+}
+
+impl Discovery {
+    pub(super) fn changed(&mut self) -> bool {
+        watch_interfaces();
+        let now = CHANGES.load(Ordering::Relaxed);
+        let changed = self.seen != now;
+        self.seen = now;
+        changed
+    }
+
+    pub(super) fn scan(&mut self) -> Result<Vec<Endpoint>, String> {
+        // 先订阅再取在场列表，扫描期间发生的插拔留给下一轮 changed()。
+        watch_interfaces();
+        self.seen = CHANGES.load(Ordering::Relaxed);
+        let present = present_interfaces()?;
+        Ok(self.reconcile(present, inspect))
+    }
+
+    fn reconcile(
+        &mut self,
+        present: Vec<Present>,
+        mut probe: impl FnMut(Present) -> Option<Endpoint>,
+    ) -> Vec<Endpoint> {
+        let changed = self.scanned != self.seen;
+        self.scanned = self.seen;
+        // 每轮只保留在场的集合。查询失败的接口不缓存，下次仍然可以恢复。
+        let mut old = std::mem::take(&mut self.endpoints);
+        let mut out = Vec::new();
+        for item in present {
+            let cached = old.remove(&item.path).filter(|ep| {
+                ep.container == item.container
+                    && ep.arrival == item.arrival
+                    && (item.arrival != 0 || !changed)
+            });
+            if let Some(ep) = cached.or_else(|| probe(item)) {
+                self.endpoints.insert(ep.path.clone(), ep.clone());
+                out.push(ep);
+            }
+        }
+        out
+    }
+}
+
+fn inspect(item: Present) -> Option<Endpoint> {
+    // 保留诊断所需的读写权限信息。系统独占的键鼠集合降级成查询句柄。
+    let (file, error) = match open_path(&item.path, false) {
+        Ok(file) => (file, None),
+        Err(e) => (open_query(&item.path)?, Some(e)),
+    };
+    let ep = endpoint_of(item.path, file, error, item.container);
+    unsafe { CloseHandle(file) };
+    let mut ep = ep?;
+    ep.arrival = item.arrival;
+    ep.product = pnp_product(item.devinst);
+    Some(ep)
+}
+
+/// 诊断命令只枚举一次，无需常驻通知。
+pub fn list_endpoints() -> Result<Vec<Endpoint>, String> {
+    Ok(present_interfaces()?
+        .into_iter()
+        .filter_map(inspect)
+        .collect())
+}
+
+fn present_interfaces() -> Result<Vec<Present>, String> {
+    let guid = hid_guid();
     let hdev = unsafe {
         SetupDiGetClassDevsW(
             &guid,
@@ -259,10 +408,9 @@ pub fn list_endpoints() -> Result<Vec<Endpoint>, String> {
         )
     };
     if hdev == -1 {
-        return Err(format!(
-            "SetupDiGetClassDevsW(HID) 失败：{}",
-            unsafe { GetLastError() }
-        ));
+        return Err(format!("SetupDiGetClassDevsW(HID) 失败：{}", unsafe {
+            GetLastError()
+        }));
     }
     let mut out = Vec::new();
     let mut idx = 0u32;
@@ -291,13 +439,12 @@ pub fn list_endpoints() -> Result<Vec<Endpoint>, String> {
                 std::ptr::null_mut(),
             )
         };
-        if need == 0 {
+        if need < 8 {
             continue;
         }
-        let mut buf = vec![0u8; need as usize];
-        unsafe {
-            *(buf.as_mut_ptr() as *mut u32) = 8; // 64 位下 cbSize
-        }
+        // 以 u32 分配保证头部对齐。DevicePath 紧接 cbSize，包含末尾的 NUL。
+        let mut buf = vec![0u32; (need as usize).div_ceil(4)];
+        buf[0] = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
         let mut devinfo: SP_DEVINFO_DATA = unsafe { std::mem::zeroed() };
         devinfo.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
         let ok = unsafe {
@@ -313,31 +460,22 @@ pub fn list_endpoints() -> Result<Vec<Endpoint>, String> {
         if ok == 0 {
             continue;
         }
-        let container = device_container_id(hdev, &devinfo);
-        let path_ptr = unsafe { buf.as_ptr().add(4) as *const u16 };
-        let mut len = 0usize;
-        while unsafe { *path_ptr.add(len) } != 0 {
-            len += 1;
-        }
-        let path = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(path_ptr, len) });
-
-        match open_path(&path, false) {
-            Ok(file) => {
-                if let Some(ep) = endpoint_of(path, file, None, container.clone()) {
-                    out.push(ep);
-                }
-                unsafe { CloseHandle(file) };
-            }
-            Err(e) => {
-                // 读写打不开（系统独占的鼠标/键盘集合最常见）：降级成只查询，照样列出来。
-                if let Some(file) = open_query(&path) {
-                    if let Some(ep) = endpoint_of(path, file, Some(e), container) {
-                        out.push(ep);
-                    }
-                    unsafe { CloseHandle(file) };
-                }
-            }
-        }
+        let path = unsafe {
+            std::slice::from_raw_parts(buf[1..].as_ptr().cast::<u16>(), (buf.len() - 1) * 2)
+        };
+        out.push(Present {
+            path: wide_string(path),
+            container: device_container_id(hdev, &devinfo),
+            devinst: devinfo.DevInst,
+            arrival: property(
+                hdev,
+                &devinfo,
+                &DEVPKEY_Device_LastArrivalDate,
+                DEVPROP_TYPE_FILETIME,
+            )
+            .map(u64::from_le_bytes)
+            .unwrap_or_default(),
+        });
     }
     unsafe { SetupDiDestroyDeviceInfoList(hdev) };
     Ok(out)
@@ -387,7 +525,9 @@ impl HidDevice {
             )
         };
         if !ok {
-            return Err(format!("HidD_GetFeature 失败：{}", unsafe { GetLastError() }));
+            return Err(format!("HidD_GetFeature 失败：{}", unsafe {
+                GetLastError()
+            }));
         }
         Ok(())
     }
@@ -402,7 +542,9 @@ impl HidDevice {
             )
         };
         if !ok {
-            return Err(format!("HidD_SetFeature 失败：{}", unsafe { GetLastError() }));
+            return Err(format!("HidD_SetFeature 失败：{}", unsafe {
+                GetLastError()
+            }));
         }
         Ok(())
     }
@@ -439,7 +581,9 @@ impl HidDevice {
                     if unsafe { GetOverlappedResult(self.io_file, &ov, &mut n, 0) } != 0 {
                         Ok(())
                     } else {
-                        Err(format!("WriteFile(HID) 完成失败：{}", unsafe { GetLastError() }))
+                        Err(format!("WriteFile(HID) 完成失败：{}", unsafe {
+                            GetLastError()
+                        }))
                     }
                 } else {
                     unsafe { CancelIoEx(self.io_file, &ov) };
@@ -464,15 +608,7 @@ impl HidDevice {
         let mut ov = OVERLAPPED::default();
         ov.hEvent = ev;
         let mut got: u32 = 0;
-        let ok = unsafe {
-            ReadFile(
-                self.io_file,
-                buf.as_mut_ptr(),
-                n as u32,
-                &mut got,
-                &mut ov,
-            )
-        };
+        let ok = unsafe { ReadFile(self.io_file, buf.as_mut_ptr(), n as u32, &mut got, &mut ov) };
         let res = if ok != 0 {
             Ok((got as usize, true))
         } else {
@@ -527,5 +663,63 @@ impl Drop for HidDevice {
                 CloseHandle(self.feature_file);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+
+    fn node(path: &str, arrival: u64) -> Present {
+        Present {
+            path: path.into(),
+            container: "mouse".into(),
+            devinst: 1,
+            arrival,
+        }
+    }
+
+    fn probe(item: Present) -> Option<Endpoint> {
+        Some(Endpoint {
+            path: item.path,
+            arrival: item.arrival,
+            container: item.container,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn keeps_unchanged_collections_and_forgets_removed_paths() {
+        let mut d = Discovery::default();
+        let first = d.reconcile(vec![node("a", 1), node("b", 1)], probe);
+        let next = d.reconcile(vec![node("b", 1)], |_| panic!("unchanged device reopened"));
+        assert_eq!(next, first[1..]);
+        let mut opened = Vec::new();
+        let now = d.reconcile(vec![node("b", 1), node("a", 1)], |item| {
+            opened.push(item.path.clone());
+            probe(item)
+        });
+        assert_eq!(opened, ["a"]);
+        assert_eq!(now.len(), 2);
+    }
+
+    #[test]
+    fn invalidates_same_path_on_reattach_or_container_change() {
+        let mut d = Discovery::default();
+        d.reconcile(vec![node("a", 1)], probe);
+        let newer = d.reconcile(vec![node("a", 2)], probe);
+        assert_eq!(newer[0].arrival, 2);
+        let mut changed = node("a", 2);
+        changed.container = "other".into();
+        assert_eq!(d.reconcile(vec![changed], probe)[0].container, "other");
+    }
+
+    #[test]
+    fn retries_failed_probe_and_rechecks_unstamped_nodes_on_notification() {
+        let mut d = Discovery::default();
+        assert!(d.reconcile(vec![node("a", 0)], |_| None).is_empty());
+        assert_eq!(d.reconcile(vec![node("a", 0)], probe).len(), 1);
+        d.seen += 1;
+        assert!(d.reconcile(vec![node("a", 0)], |_| None).is_empty());
     }
 }

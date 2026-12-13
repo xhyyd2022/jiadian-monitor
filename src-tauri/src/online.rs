@@ -358,6 +358,7 @@ fn save_in(
         return Err("V1P / V2 至少填一个 URL".into());
     }
     fs::create_dir_all(dir).map_err(|e| format!("创建 {} 失败：{e}", dir.display()))?;
+    let editing = id.is_some();
     let id = match id {
         Some(raw) => {
             let raw = raw.trim();
@@ -369,10 +370,16 @@ fn save_in(
         None => unique_id(dir, &slugify(title)),
     };
     let existing = dir.join(format!("{id}.{EXT}"));
-    let advanced = fs::read_to_string(&existing)
-        .ok()
-        .and_then(|t| parse_source(&id, &t).ok())
-        .and_then(|s| s.advanced);
+    // 编辑过程中原文件可能已被外部移走或改坏，不要静默覆盖或重建。
+    let advanced = if editing {
+        let original = fs::read_to_string(&existing)
+            .map_err(|e| format!("无法读取原素材，请刷新列表后重试：{e}"))?;
+        parse_source(&id, &original)
+            .map_err(|e| format!("原素材格式异常，未覆盖：{e}"))?
+            .advanced
+    } else {
+        None
+    };
     let src = OnlineSource {
         id: id.clone(),
         title: title.to_string(),
@@ -385,13 +392,10 @@ fn save_in(
     let dst = dir.join(format!("{id}.{EXT}"));
     let tmp = dir.join(format!(".{id}.{EXT}.tmp-{}", std::process::id()));
     fs::write(&tmp, text.as_bytes()).map_err(|e| format!("写临时文件失败：{e}"))?;
-    // Windows 上 rename 覆盖已存在的目标：std 会替换；失败再回退到 remove+rename。
+    // 同目录替换失败时只清理临时文件，不能先删用户的原件。
     if let Err(e) = fs::rename(&tmp, &dst) {
-        let _ = fs::remove_file(&dst);
-        fs::rename(&tmp, &dst).map_err(|e2| {
-            let _ = fs::remove_file(&tmp);
-            format!("写入 {} 失败：{e2}（首次 rename：{e}）", dst.display())
-        })?;
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写入 {} 失败：{e}", dst.display()));
     }
     Ok(src)
 }
@@ -567,6 +571,19 @@ mod tests {
         assert_eq!(a2.hardware_types, vec!["SuperIO".to_string()]);
         let out = fs::read_to_string(&p).unwrap();
         assert!(out.contains("[advanced]"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn editing_does_not_recreate_or_overwrite_broken_source() {
+        let d = tmpdir();
+        let path = d.join("demo.toml");
+        let edit = || save_in(&d, Some("demo".into()), "修改", "", "https://example.com", "");
+        assert!(edit().is_err());
+        assert!(!path.exists());
+        fs::write(&path, "title = ").unwrap();
+        assert!(edit().is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "title = ");
         fs::remove_dir_all(&d).unwrap();
     }
 

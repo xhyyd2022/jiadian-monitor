@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { Icon } from "@iconify/vue";
 import { invoke } from "@tauri-apps/api/core";
 
 // 外设页（Element Plus）：780×540 固定窗口下按「状态条 → 提示条 → 全宽列表 → 折叠帮助」
 // 纵向排列。设备列表占满内容宽度；协议 / 排查说明默认收起，只在列表下方留明确入口。
-// 数据仍走原命令 peripherals_state / peripherals_refresh / peripherals_rename /
-// peripherals_dir / peripherals_open_dir，轮询间隔由后端快照的 pollMs 决定。
+// 进入时只等设备发现。电量由后端按 pollMs 采集，页面单独拉取内存快照。
 
 /// 后端（peripherals::Snapshot）的 JSON 结构（serde camelCase）
 interface Reading {
@@ -22,7 +21,7 @@ interface Reading {
   defaultName: string;
   /// 用户改过的名字；null = 没改过
   customName: string | null;
-  /// live / retrying / sleeping / unavailable / unsupported
+  /// identifying / pending / live / retrying / sleeping / unavailable / unsupported / busy
   state: string;
   lastSeenMs: number;
   asleepSinceMs: number | null;
@@ -33,7 +32,7 @@ interface Reading {
   charging: boolean | null;
   online: boolean;
   stale: boolean;
-  /// false = 认得品牌，但 brands/<品牌>.toml 里没有匹配它端点的档位，电量未知
+  /// 识别中也可能为 false，只有状态为 unsupported 才能判定未匹配。
   supported: boolean;
   note: string | null;
   error: string | null;
@@ -53,8 +52,10 @@ interface Snapshot {
   updatedMs: number;
 }
 
+const props = defineProps<{ active: boolean }>();
 const snap = ref<Snapshot | null>(null);
 const busy = ref(false);
+const discoveryFailed = ref(false);
 /// 操作结果提示（保存改名 / 读盘失败等）；msgBad 决定用错误色
 const msg = ref("");
 const msgBad = ref(false);
@@ -67,6 +68,7 @@ const devices = computed(() => snap.value?.devices ?? []);
 /// 第一轮还没跑完时 `updatedMs` 是 0：此时说「没有识别到外设」会误导（设备其实还在读）。
 const emptyTitle = computed(() => {
   const s = snap.value;
+  if (!s && discoveryFailed.value) return "查找设备失败，请点「刷新」重试";
   if (!s || s.updatedMs === 0) return "正在读取外设…";
   if (!s.ok) return "协议库读取失败，暂时无法列出设备";
   return "没有识别到已收录的外设";
@@ -81,10 +83,8 @@ const blockBusy = ref(false);
 /// 正在取消屏蔽的那一条（只给它转圈）
 const unblockingKey = ref("");
 
-/// 轮询间隔文案由后端给，不在前端写死秒数。
-
 /// 认得出品牌、但没匹配到协议档位的设备：只影响这些设备的电量，不能压过正常读数。
-const unsupportedDevices = computed(() => devices.value.filter((r) => !r.supported));
+const unsupportedDevices = computed(() => devices.value.filter((r) => r.state === "unsupported"));
 
 /// 非阻断提示（后端 errors 里通常是未收录 VID/PID、单个品牌协议文件解析失败等）。
 const partialErrors = computed(() => (snap.value?.ok ? snap.value?.errors ?? [] : []));
@@ -130,7 +130,7 @@ function dismissWarn() {
 const partialWarn = computed(() => {
   const n = unsupportedDevices.value.length;
   if (!n && !partialErrors.value.length) return null;
-  // 影响范围只用一句话；「已识别 N 台」已经在顶部状态条出现过，这里不重复数字口径。
+  // 影响范围只用一句话，顶部状态条已有设备总数。
   const sub = n
     ? `其中 ${n} 台未匹配协议，电量暂不可读；其他设备读数不受影响。`
     : "部分 HID 设备未收录协议，电量暂不可读；已识别设备的读数不受影响。";
@@ -140,9 +140,8 @@ const partialWarn = computed(() => {
 // 只在本次启动后展示一次：出现后静默自动收起，不再用任何提示打扰用户；
 // 手动刷新也不会重新弹出（除非重启应用）。
 watch(partialWarn, (v) => {
-  if (!v) return;
-  if (warnDismissed.value) return;
-  clearWarnTimer();
+  if (!v) return clearWarnTimer();
+  if (warnDismissed.value || warnTimer) return;
   warnTimer = window.setTimeout(() => {
     warnDismissed.value = true;
     warnTimer = undefined;
@@ -160,9 +159,13 @@ function setMsg(text: string, bad = false): void {
 }
 
 /// 协议库读不出来 = 阻断级错误（列表为空）；后端 errors[0] 带原因。
+///
+/// `updatedMs === 0` 是**第一轮还没跑完**（后端 `Snapshot::EMPTY` 的 ok 初值就是 false），
+/// 不是读取失败。不排除这种情况的话，首次进本页会先闪一条「协议库读取失败」的假报错。
 const fatalError = computed(() => {
-  if (!snap.value || snap.value.ok) return "";
-  return snap.value.errors[0] || "无法读取外设协议库，请检查 peripherals/ 目录";
+  const s = snap.value;
+  if (!s || s.ok || s.updatedMs === 0) return "";
+  return s.errors[0] || "无法读取外设协议库，请检查 peripherals/ 目录";
 });
 
 /// 行唯一键：同型号多台靠 instance 区分（VID/PID 相同）
@@ -198,27 +201,26 @@ function deviceKind(r: Reading): "keyboard" | "mouse" | "headset" | "other" {
   return "other";
 }
 
-/// 读取状态：按后端 state 判定，**不要**再用 `!online || stale` 一刀切成「已断开」。
-/// 后端在单次读失败 / 一轮全失败 / 枚举瞬断时都会把读数标 stale 或 online=false，
-/// 那只是「这次没读到」；只有 `unavailable`（从来没读到过）才算真的不在线。
+/// 设备在场和能否读到电量是两件事。状态列说明当前进度，电量列另标历史读数。
 function stateInfo(r: Reading): { tone: "ok" | "warn" | "bad" | "idle"; icon: string; text: string } {
-  // 被厂商上位机/驱动独占：不是休眠、也不是断开，单独说明，避免用户误判。
-  if (r.state === "busy") return { tone: "warn", icon: "line-md:alert-circle", text: "被其他程序占用" };
-  if (!r.supported) return { tone: "idle", icon: "line-md:question-circle", text: "协议未匹配" };
   switch (r.state) {
-    case "live":
-      // 轮询间隔内的缓存读数：值仍是上次成功读数，别显示成“重试中/可能休眠”
-      return { tone: "ok", icon: "line-md:confirm-circle", text: "已读取" };
+    case "identifying":
+      return { tone: "idle", icon: "line-md:loading-twotone-loop", text: "识别中" };
+    case "pending":
+      return { tone: "idle", icon: "line-md:loading-twotone-loop", text: "读取中" };
+    case "busy":
+      return { tone: "warn", icon: "line-md:alert-circle", text: "被其他程序占用" };
     case "sleeping":
       return { tone: "warn", icon: "line-md:moon", text: "休眠中" };
     case "retrying":
       return { tone: "warn", icon: "line-md:loading-twotone-loop", text: "读取失败·重试中" };
     case "unavailable":
-      return { tone: "bad", icon: "line-md:close-circle", text: "已断开" };
+      return { tone: "bad", icon: "line-md:close-circle", text: "未读到电量" };
     case "unsupported":
       return { tone: "idle", icon: "line-md:question-circle", text: "协议未匹配" };
     default:
-      return r.online
+      if (r.stale && r.battery !== null) return { tone: "idle", icon: "line-md:backup-restore", text: "历史读数" };
+      return r.online && !r.stale
         ? { tone: "ok", icon: "line-md:confirm-circle", text: "已读取" }
         : { tone: "warn", icon: "line-md:loading-twotone-loop", text: "重试中" };
   }
@@ -226,27 +228,27 @@ function stateInfo(r: Reading): { tone: "ok" | "warn" | "bad" | "idle"; icon: st
 
 /// 状态悬停说明：把“为什么读不到”讲清楚，不只给一个状态词
 function rowHint(r: Reading): string {
-  const info = stateInfo(r);
+  if (r.state === "identifying") return "已发现设备，正在匹配电量协议。";
+  if (r.state === "pending") return "正在读取电量，完成后自动更新。";
   if (r.state === "busy")
     return "设备正被官方上位机/厂商工具独占，暂时读不到电量；关闭对方或稍等会自动恢复。休眠的设备通常还能打开，只是读数超时。";
-  if (!r.supported) return `协议未匹配：认得品牌「${r.brand || "未知"}」，但 brands/ 里没有匹配该端点的档位，电量无法读取。`;
-  if (r.state === "unavailable") return "从未成功读到过电量：设备可能不在线，或协议不匹配；重新连接后会自动重试。";
+  if (r.state === "unsupported") return `协议未匹配：认得品牌「${r.brand || "未知"}」，但 brands/ 里没有匹配该端点的档位，电量无法读取。`;
+  if (r.state === "unavailable") return "本次未读到电量。可以唤醒设备后点「刷新」重试。";
   if (r.state === "sleeping") return "设备省电休眠，读数暂停；操作一下设备或点「刷新」会尝试唤醒。";
   if (r.state === "retrying") return "协议已匹配但本次读不到，通常是休眠或一次瞬断；操作设备或点「刷新」会重试。";
-  if (r.stale) return "显示上次成功读数；还没到下一次轮询时间，到点会自动重读。";
-  return `${info.text}${r.protocol ? ` · 协议 ${r.protocol}` : ""}`;
+  if (r.stale && r.battery !== null) return "显示上次成功读取的电量，当前电量未知。";
+  return `${stateInfo(r).text}${r.protocol ? ` · 协议 ${r.protocol}` : ""}`;
 }
 
-function batteryTone(r: Reading): "ok" | "warn" | "bad" | "idle" {
-  if (!r.supported || r.battery === null) return "idle";
-  if (r.battery <= 10) return "bad";
+function batteryTone(r: Reading): "ok" | "warn" | "danger" | "muted" {
+  if (r.stale || !r.supported || r.battery === null) return "muted";
+  if (r.battery <= 10) return "danger";
   if (r.battery <= 25) return "warn";
   return "ok";
 }
 
 function batteryText(r: Reading): string {
-  if (!r.supported) return "—";
-  if (r.battery === null) return "—";
+  if (r.battery === null || (!r.stale && !r.supported)) return "—";
   return `${Math.round(r.battery)}%`;
 }
 
@@ -256,17 +258,18 @@ function batteryWidth(r: Reading): number {
 }
 
 function batteryNote(r: Reading): string {
-  if (!r.supported) return "协议未匹配，暂不可读";
-  if (r.charging) return "充电中";
+  if (r.stale && r.battery !== null) return "上次电量";
+  if (r.state === "pending" || r.state === "identifying") return "";
+  if (r.state === "unsupported") return "协议未匹配，暂不可读";
+  if (!r.stale && r.charging) return "充电中";
   if (r.battery === null) return r.state === "sleeping" ? "休眠中，暂不可读" : "暂不可读";
   return "";
 }
 
 function batteryTitle(r: Reading): string {
-  if (!r.supported) return "协议未匹配，无法读取电量";
-  if (r.battery === null) return "当前读不到电量（多为休眠或刚唤醒）";
-  const extra = r.charging ? "（充电中）" : "";
-  return `电量 ${Math.round(r.battery)}%${extra}`;
+  if (r.battery === null) return rowHint(r);
+  if (r.stale) return `上次电量 ${batteryText(r)}`;
+  return `电量 ${batteryText(r)}${r.charging ? "（充电中）" : ""}`;
 }
 
 const helpOpen = ref(false);
@@ -306,6 +309,7 @@ const renameError = ref("");
 const renameInput = ref<{ focus: () => void } | null>(null);
 
 function openRename(r: Reading) {
+  if (busy.value || blockBusy.value) return;
   renameTarget.value = r;
   draft.value = r.name;
   renameError.value = "";
@@ -335,7 +339,8 @@ async function saveRename() {
   renaming.value = true;
   renameError.value = "";
   try {
-    snap.value = await invoke<Snapshot>("peripherals_rename", {
+    const current = ++session;
+    const result = await invoke<Snapshot>("peripherals_rename", {
       vid: r.vid,
       pid: r.pid,
       // 改名默认带上实例短指纹：同型号多台时互不串名，单台也不会被后来的同型号顶掉。
@@ -343,6 +348,7 @@ async function saveRename() {
       instance: r.instance || null,
       name: value || null,
     });
+    if (current === session) snap.value = result;
     setMsg(value ? "名称已保存到 settings.ini" : "已恢复默认名");
     renameVisible.value = false;
   } catch (e) {
@@ -386,7 +392,7 @@ async function saveBlocked(next: string[]): Promise<boolean> {
     await invoke("settings_set", { patch: { blockedPeripherals: keys } });
     // 保存后要等后端重新生成快照（含设备过滤），这段通常几百毫秒：
     // 至少让按钮转 500ms，避免一闪而过像“没反应”。
-    await refresh(true);
+    if (props.active && !(await refresh("peripherals_refresh"))) return false;
     const wait = 500 - (performance.now() - t0);
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     return true;
@@ -417,23 +423,35 @@ async function unblockKey(key: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------- 数据与轮询
-async function refresh(force = false) {
-  if (busy.value) return;
-  busy.value = true;
+// 每次进入都先确认在场。切页、手动刷新后，旧的内存快照即使晚返回也不得覆盖新列表。
+let session = 0;
+let polling = false;
+async function refresh(command: "peripherals_discover" | "peripherals_refresh" | "peripherals_state") {
+  const fromMemory = command === "peripherals_state";
+  if (fromMemory) polling = true;
+  else {
+    session++;
+    busy.value = true;
+    discoveryFailed.value = false;
+  }
+  const current = session;
   try {
-    snap.value = force
-      ? await invoke<Snapshot>("peripherals_refresh")
-      : await invoke<Snapshot>("peripherals_state");
-    if (force) {
-      setMsg("");
-    }
-    // 目录标签 / 可执行文件名后端随快照给出，第一次拿到就记下来
-    if (!dirLabel.value && snap.value?.dirLabel) dirLabel.value = snap.value.dirLabel;
-    if (!exeName.value && snap.value?.exeName) exeName.value = snap.value.exeName;
+    const result = await invoke<Snapshot>(command);
+    if (current !== session || (fromMemory && (busy.value || renameVisible.value || blockBusy.value))) return false;
+    snap.value = result;
+    if (!fromMemory) setMsg("");
+    if (result.dirLabel) dirLabel.value = result.dirLabel;
+    if (result.exeName) exeName.value = result.exeName;
+    return true;
   } catch (e) {
-    setMsg(String(e), true);
+    if (current === session) {
+      if (!fromMemory) discoveryFailed.value = true;
+      setMsg(String(e), true);
+    }
+    return false;
   } finally {
-    busy.value = false;
+    if (fromMemory) polling = false;
+    else if (current === session) busy.value = false;
   }
 }
 
@@ -446,39 +464,40 @@ async function openDir() {
   }
 }
 
-let timer = 0;
-
-onMounted(async () => {
-  await refresh();
-  // 目录标签单独取一次（命令与旧版保持一致；快照里也有一份，作为兜底）
-  const dir = await invoke<string | null>("peripherals_dir").catch(() => null);
-  dirLabel.value = dir || snap.value?.dirLabel || "";
-  exeName.value = snap.value?.exeName || "";
-  // 界面按后端给的轮询间隔的一半取缓存，保证每次都能看到新读数；改名时暂停，避免行内容跳动。
-  const ms = Math.max(500, Math.floor((snap.value?.pollMs ?? 3000) / 2));
-  timer = window.setInterval(() => {
-    if (!renameVisible.value) void refresh();
-  }, ms);
-});
+// 父组件用 v-show 切页，挂载不代表用户正在查看外设。内存查询不触发刷新按钮的加载动画。
+watch(() => props.active, (active, _, onCleanup) => {
+  if (!active) return;
+  snap.value = null;
+  void refresh("peripherals_discover");
+  const timer = window.setInterval(() => {
+    if (!busy.value && !polling && !renameVisible.value && !blockBusy.value && snap.value) {
+      void refresh("peripherals_state");
+    }
+  }, 750);
+  onCleanup(() => {
+    session++;
+    window.clearInterval(timer);
+  });
+}, { immediate: true });
 
 onUnmounted(() => {
-  if (timer) clearInterval(timer);
+  window.clearTimeout(msgTimer);
   clearWarnTimer();
 });
 </script>
 
 <template>
   <div class="page pd-page">
-    <!-- ① 紧凑状态条：已识别 + 刷新、打开目录 -->
+    <!-- ① 紧凑状态条：已发现 + 刷新、打开目录 -->
     <div class="pd-strip">
       <div class="pd-strip-main">
         <span class="pd-stat">
           <Icon icon="line-md:monitor" class="pd-stat-ic" />
-          <span class="pd-stat-k">已识别</span>
+          <span class="pd-stat-k">已发现</span>
           <b class="pd-stat-v">{{ devices.length }} 台</b>
         </span>
         <span class="pd-grow"></span>
-        <el-button text :loading="busy" title="重新读取一次（休眠设备会尝试唤醒）" @click="refresh(true)">
+        <el-button text :loading="busy" :disabled="blockBusy" title="重新查找设备并尝试读取电量" @click="refresh('peripherals_refresh')">
           <Icon icon="line-md:backup-restore" /><span>刷新</span>
         </el-button>
         <el-button text :disabled="!dirLabel" title="在资源管理器里打开协议库目录" @click="openDir">
@@ -536,7 +555,7 @@ onUnmounted(() => {
           <span class="panel-title"><Icon icon="line-md:list" /><span>外设列表</span></span>
           <span class="pd-count" :class="{ zero: devices.length === 0 }">{{ devices.length }}</span>
           <span class="pd-grow"></span>
-          <span v-if="snap && !snap.ok" class="pd-head-note bad">协议库读取异常</span>
+          <span v-if="snap && !snap.ok && snap.updatedMs > 0" class="pd-head-note bad">协议库读取异常</span>
           <span v-else-if="devices.length" class="pd-head-note">双击名称也可改名</span>
         </div>
       </template>
@@ -584,7 +603,7 @@ onUnmounted(() => {
             <div class="pd-batt" :class="'tone-' + batteryTone(r)" :title="batteryTitle(r)">
               <div class="pd-batt-row">
                 <span class="pd-batt-val">{{ batteryText(r) }}</span>
-                <span v-if="r.battery !== null && r.supported" class="pd-bar" aria-hidden="true">
+                <span v-if="r.battery !== null && (r.supported || r.stale)" class="pd-bar" aria-hidden="true">
                   <span class="pd-bar-fill" :style="{ width: batteryWidth(r) + '%' }"></span>
                 </span>
               </div>
@@ -593,7 +612,7 @@ onUnmounted(() => {
 
             <div class="pd-actions">
               <el-dropdown trigger="click" @command="blockDevice(r, $event)">
-                <el-button text class="pd-block" :loading="blockBusy" :title="`屏蔽「${r.name}」`" :aria-label="`屏蔽 ${r.name}`">
+                <el-button text class="pd-block" :disabled="busy" :loading="blockBusy" :title="`屏蔽「${r.name}」`" :aria-label="`屏蔽 ${r.name}`">
                   <Icon v-if="!blockBusy" icon="line-md:close-circle" />
                 </el-button>
                 <template #dropdown>
@@ -616,6 +635,7 @@ onUnmounted(() => {
               <el-button
                 text
                 class="pd-rename"
+                :disabled="busy || blockBusy"
                 :title="`重命名「${r.name}」（仅改显示名称）`"
                 :aria-label="`重命名 ${r.name}`"
                 @click="openRename(r)"
@@ -695,7 +715,7 @@ onUnmounted(() => {
             <li><b>休眠中</b>：设备省电休眠，读数暂停；操作一下设备或用顶部「刷新」读取一次会尝试唤醒，恢复后自动继续。</li>
             <li><b>读取失败·重试中</b>：协议已匹配但这次没读到，通常是省电休眠或一次瞬断；操作设备或点「刷新」会重新读取。</li>
             <li><b>协议未匹配</b>：认得品牌但缺协议档位，电量无法读取；补 <code>brands/&lt;品牌&gt;.toml</code> 后重新读取。</li>
-            <li><b>已断开</b>：从未成功读到过电量（设备不在线或协议不匹配）。单次/整轮读失败只会显示「重试中」，不会直接判成断开。</li>
+            <li><b>未读到电量</b>：可以唤醒设备后点「刷新」重试。上次电量仅供参考。</li>
           </ul>
           <p class="pd-fold-foot">
             协议目录：<code>{{ dirLabel || "（未找到 peripherals 目录）" }}</code>

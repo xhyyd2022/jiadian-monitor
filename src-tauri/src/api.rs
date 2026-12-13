@@ -41,6 +41,36 @@ static BOUND_V4: AtomicBool = AtomicBool::new(false);
 /// IPv6 回环是否绑定成功。
 static BOUND_V6: AtomicBool = AtomicBool::new(false);
 
+/// 最近一次绑定失败的错误码 + 描述。界面据此区分「被系统保留段占用」和「被别的程序占了」——
+/// 前者由 WinNAT 动态端口段造成、可一键修复；后者只能让用户自己关掉那个程序。
+static LAST_BIND_ERR: Mutex<Option<(i32, String)>> = Mutex::new(None);
+
+/// 让轮询线程立刻重试一次绑定（修复完端口后不必干等 5 秒）。
+static REBIND_NOW: AtomicBool = AtomicBool::new(false);
+
+/// 修复进行中：这期间让绑定线程以 200ms 的节奏持续重试。
+///
+/// 关键用途：重启 WinNAT 时有个「窗口期」——服务停下的那几秒端口是空的，
+/// 我们必须在这几秒内把 8766 抢到手；否则 WinNAT 一启动又会把同一段重新占回去。
+static REPAIR_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// 本机数据接口的状态，给界面自检用。
+///
+/// - `ready`：至少一个回环地址已绑定，接口可用；
+/// - `reserved`：端口落在 Windows 保留段（WSAEACCES 10013），可尝试重启 WinNAT 修复；
+/// - `unavailable`：其它原因（被别的程序占用 / 被安全策略拦），需要用户自行处理。
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalApiState {
+    pub status: &'static str,
+    pub message: String,
+}
+
+/// WSAEACCES：端口在保留段里（Hyper-V / WSL 的 WinNAT 会整段占走）。
+const WSAEACCES: i32 = 10013;
+/// WSAEADDRINUSE：端口被别的进程监听着。
+const WSAEADDRINUSE: i32 = 10048;
+
 /// 回环候选地址：IPv4 `127.0.0.1`、IPv6 `::1`，外加 `localhost` 的解析结果（去重）。
 ///
 /// 绑定、探测（单实例唤醒）都走这一份，避免任何一处写死 `127.0.0.1`：
@@ -78,6 +108,187 @@ pub fn base_url() -> String {
     }
 }
 
+/// 把一次绑定失败分类成界面能直接用的三种状态。
+fn classify(err: &std::io::Error) -> LocalApiState {
+    match err.raw_os_error().unwrap_or(0) {
+        // 保留段：WinNAT 动态端口段吃掉了 8766，重启 WinNAT 就能放出来。
+        WSAEACCES => LocalApiState {
+            status: "reserved",
+            message: format!(
+                "端口 {PORT} 落在 Windows 保留端口段（WSAEACCES {WSAEACCES}）。\
+                 通常是启用 Hyper-V / WSL 后 WinNAT 的动态端口段占用了它。"
+            ),
+        },
+        WSAEADDRINUSE => LocalApiState {
+            status: "unavailable",
+            message: format!(
+                "端口 {PORT} 已被其他程序占用（WSAEADDRINUSE {WSAEADDRINUSE}）。\
+                 请关闭占用该端口的程序，或确认上一次的本程序已完全退出后重试。"
+            ),
+        },
+        code => LocalApiState {
+            status: "unavailable",
+            message: format!("端口 {PORT} 绑定失败：{err}（错误码 {code}）"),
+        },
+    }
+}
+
+/// 当前本机数据接口状态（界面自检用；只读内存，不触发绑定、不碰网络）。
+pub fn local_api_state() -> LocalApiState {
+    if BOUND_V4.load(Ordering::SeqCst) || BOUND_V6.load(Ordering::SeqCst) {
+        return LocalApiState {
+            status: "ready",
+            message: format!("本机数据接口运行正常（端口 {PORT}）"),
+        };
+    }
+    let last = LAST_BIND_ERR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    match last {
+        Some((code, desc)) => {
+            let mut st = classify(&std::io::Error::from_raw_os_error(code));
+            // 分类文案是给用户看的，系统原话留着便于排查，两者都带上。
+            if st.status == "unavailable" && !desc.is_empty() {
+                st.message = format!("{}（系统原话：{desc}）", st.message);
+            }
+            st
+        }
+        None => LocalApiState {
+            status: "unavailable",
+            message: format!("本机数据接口尚未启动（端口 {PORT}）"),
+        },
+    }
+}
+
+/// 诊断用（`--api-status`）：当场试绑一次拿到真实原因，不启动服务。
+///
+/// 后台线程还没跑过一轮时 `local_api_state()` 只能报「尚未启动」，
+/// 这里做一次真实绑定尝试，把「保留段 / 被占用 / 其它」区分开。
+pub fn api_status_probe() -> LocalApiState {
+    if BOUND_V4.load(Ordering::SeqCst) || BOUND_V6.load(Ordering::SeqCst) {
+        return local_api_state();
+    }
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
+    match TcpListener::bind(addr) {
+        Ok(l) => {
+            drop(l);
+            LocalApiState {
+                status: "ready",
+                message: format!("端口 {PORT} 当前可绑定，本机数据接口可以正常工作"),
+            }
+        }
+        Err(e) => classify(&e),
+    }
+}
+
+/// `--api-status` 的 JSON 输出。
+pub fn api_status_json() -> String {
+    serde_json::to_string_pretty(&api_status_probe())
+        .unwrap_or_else(|e| format!("{{\"status\":\"unavailable\",\"message\":\"序列化失败：{e}\"}}"))
+}
+
+
+/// 修复「端口被 Windows 保留段占用」：提权重启一次 WinNAT，然后等端口释放。
+///
+/// 只对 `reserved` 生效——被别的程序占用时重启 WinNAT 没有任何帮助，不能瞎动系统服务。
+/// 副作用：重启 WinNAT 会短暂中断 WSL / Docker 等虚拟网络（界面已提示用户）。
+/// 刻意**不**用 `netsh ... add excludedportrange`：那会把某段端口永久占死，反而更糟。
+pub fn local_api_repair() -> Result<LocalApiState, String> {
+    let before = local_api_state();
+    if before.status != "reserved" {
+        return Ok(before);
+    }
+
+    // 停 WinNAT → **等主进程真的抢到 8766** → 立刻起 WinNAT。
+    //
+    // 为什么不能固定 sleep：WinNAT 一停这段端口就释放，主进程每 200ms 重试一次绑定，
+    // 正常 200ms 内就绑上了。固定等 3 秒纯属浪费；而等太短又可能还没绑上 WinNAT 就起来、
+    // 把同一段重新占回去，白修一次。所以改成**检测**：轮询端口是否已进入监听，抢到就走，
+    // 上限 3 秒兜底。
+    //
+    // 等待必须发生在提权进程里（UAC 只能弹一次），见 `repair_elevated_helper`。
+    let exe = std::env::current_exe().map_err(|e| format!("取不到自身程序路径：{e}"))?;
+    REPAIR_ACTIVE.store(true, Ordering::SeqCst);
+    REBIND_NOW.store(true, Ordering::SeqCst);
+    let result = crate::lhws_install::run_elevated(
+        &exe.to_string_lossy(),
+        "--api-repair-helper",
+        120_000,
+    );
+    REPAIR_ACTIVE.store(false, Ordering::SeqCst);
+    let code = result?;
+    crate::logging::info(&format!(
+        "WinNAT 重启完成（退出码 {code}），确认端口 {PORT} 状态…"
+    ));
+
+    // 让轮询线程继续重试，最多再陪跑 3 秒（WinNAT 启动后也可能还要一小会儿才真正放手）。
+    for _ in 0..15 {
+        REBIND_NOW.store(true, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(200));
+        let now = local_api_state();
+        if now.status == "ready" {
+            crate::logging::info(&format!("端口 {PORT} 已恢复，本机数据接口重新可用"));
+            return Ok(now);
+        }
+    }
+
+    // 没恢复：把命令退出码一并带出去，用户/日志能看到是不是服务本身不存在。
+    let mut now = local_api_state();
+    now.message = if code == 0 {
+        format!("{} 重启 WinNAT 后端口仍未释放，可能需要重启电脑。", now.message)
+    } else {
+        format!("{} 重启 WinNAT 返回退出码 {code}。", now.message)
+    };
+    Ok(now)
+}
+
+/// 提权侧真正干活的一步：停 WinNAT → 等主进程抢到 8766 → 立刻起 WinNAT。
+///
+/// 由 `--api-repair-helper` 在提权进程里调用。
+/// 为什么等待放在这个进程：UAC 只能弹一次，停和起必须在同一次提权里完成；
+/// 而"主进程到底绑上没绑上"只有用普通权限跑着的那个进程知道，
+/// 所以这里靠连一下回环端口来判断（连上 = 已经 LISTENING）。
+///
+/// 上限 3 秒：正常 200ms 内就能抢到，等太久没有意义。
+pub fn repair_elevated_helper() -> String {
+    let stop = run_net(&["stop", "winnat", "/y"]);
+    let t0 = std::time::Instant::now();
+    let mut bound = false;
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
+    let addr6 = SocketAddr::from((Ipv6Addr::LOCALHOST, PORT));
+    while t0.elapsed() < Duration::from_millis(3000) {
+        // 连得上就说明端口已在监听（我们自己的主进程刚绑上）。
+        let ok = TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+            || TcpStream::connect_timeout(&addr6, Duration::from_millis(120)).is_ok();
+        if ok {
+            bound = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let started = run_net(&["start", "winnat"]);
+    format!(
+        "停止 WinNAT：{stop}；端口已就绪：{}（等待 {}ms）；启动 WinNAT：{started}",
+        if bound { "是" } else { "否" },
+        t0.elapsed().as_millis()
+    )
+}
+
+/// 跑一条 `net` 命令（提权进程里用，隐藏窗口、不弹控制台）。
+fn run_net(args: &[&str]) -> String {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    match std::process::Command::new("net")
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        Ok(o) => format!("退出码 {}", o.status.code().unwrap_or(-1)),
+        Err(e) => format!("执行失败：{e}"),
+    }
+}
+
 /// 多条监听之间的串行闸门：保持「同一时刻只处理一个请求」的原有语义。
 /// `/devices` 这类会碰 USB 的接口最坏要等控制管道超时，不希望两个地址同时打进来。
 static DISPATCH: Mutex<()> = Mutex::new(());
@@ -108,6 +319,9 @@ pub fn spawn() {
                     if !warned {
                         crate::logging::warn(&format!("本机 API 绑定 {v4} 失败：{e}"));
                     }
+                    // 记下来给界面自检用：10013 = 保留段（可修复），10048 = 被别的程序占了。
+                    *LAST_BIND_ERR.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some((e.raw_os_error().unwrap_or(0), e.to_string()));
                     None
                 }
             };
@@ -137,10 +351,19 @@ pub fn spawn() {
                     );
                     warned = true;
                 }
-                thread::sleep(Duration::from_secs(5));
+                // 分小段睡：修复完端口后把 REBIND_NOW 置真，能立刻重试而不用干等 5 秒。
+                // 修复进行中则每 200ms 就重试一次——要赶在 WinNAT 重新占段之前把端口抢过来。
+                for _ in 0..25 {
+                    if REBIND_NOW.swap(false, Ordering::SeqCst) || REPAIR_ACTIVE.load(Ordering::SeqCst)
+                    {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
                 continue;
             }
             warned = false;
+            *LAST_BIND_ERR.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
             crate::logging::info(&format!(
                 "本机数据 API: {}/  （127.0.0.1 / localhost / [::1] 均可访问）",
@@ -153,6 +376,40 @@ pub fn spawn() {
             if let Some(l) = l6 {
                 handles.push(thread::spawn(move || serve(l)));
             }
+
+            // 只绑上一族时，**持续补绑另一族**。
+            //
+            // 实际踩到的坑：IPv4 落在保留段（10013）而 IPv6 的 `::1` 还空着，
+            // 于是只绑上了 IPv6。但面板注入脚本、第三方工具、README 里的示例
+            // 默认都打 `127.0.0.1` —— 缺了 IPv4 就等于「看起来没数据」，
+            // 而且过去的实现一旦绑上就不再管另一族，用户只能「停止 → 重新开始」。
+            // 这里每 5 秒试一次（修复期间 200ms），端口一空出来就补上。
+            while !(BOUND_V4.load(Ordering::SeqCst) && BOUND_V6.load(Ordering::SeqCst)) {
+                for _ in 0..25 {
+                    if REBIND_NOW.swap(false, Ordering::SeqCst)
+                        || REPAIR_ACTIVE.load(Ordering::SeqCst)
+                    {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
+                if !BOUND_V4.load(Ordering::SeqCst) {
+                    if let Ok(l) = TcpListener::bind(v4) {
+                        BOUND_V4.store(true, Ordering::SeqCst);
+                        *LAST_BIND_ERR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        crate::logging::info(&format!("补绑 {v4} 成功：127.0.0.1 现在可用"));
+                        handles.push(thread::spawn(move || serve(l)));
+                    }
+                }
+                if !BOUND_V6.load(Ordering::SeqCst) {
+                    if let Ok(l) = TcpListener::bind(v6) {
+                        BOUND_V6.store(true, Ordering::SeqCst);
+                        crate::logging::info(&format!("补绑 {v6} 成功：[::1] 现在可用"));
+                        handles.push(thread::spawn(move || serve(l)));
+                    }
+                }
+            }
+
             for h in handles {
                 let _ = h.join();
             }
@@ -360,7 +617,7 @@ fn dispatch(
             serde_json::to_string(&crate::assets::list_themes()).unwrap_or_else(|_| "[]".into()),
         ),
         // 外设电量：品牌 / 型号 / 电量 / 充电状态。数据来自后台轮询线程的快照。
-        ("GET", "/peripherals") => ("200 OK", JSON, crate::peripherals::json().to_string()),
+        ("GET", "/peripherals") => ("200 OK", JSON, crate::peripherals::api_json().to_string()),
         // 触发一次立刻重新读盘并轮询（协议 TOML 改完不用重启程序）。
         ("POST", "/peripherals/refresh") => {
             crate::peripherals::refresh();
@@ -421,6 +678,39 @@ fn index() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 端口状态分类：三种典型错误必须落到正确分支，界面靠它决定要不要给「一键修复」。
+    #[test]
+    fn bind_error_classification_matches_ui_contract() {
+        // 10013 = WSAEACCES：Windows 保留段（WinNAT 动态端口段）→ 可修复
+        let reserved = classify(&std::io::Error::from_raw_os_error(10013));
+        assert_eq!(reserved.status, "reserved");
+        assert!(reserved.message.contains("保留端口段"));
+
+        // 10048 = WSAEADDRINUSE：被别的程序监听着 → 只能让用户自己关
+        let busy = classify(&std::io::Error::from_raw_os_error(10048));
+        assert_eq!(busy.status, "unavailable");
+        assert!(busy.message.contains("已被其他程序占用"));
+
+        // 其它错误码：归到 unavailable，且带上错误码，别让用户看到空白原因
+        let other = classify(&std::io::Error::from_raw_os_error(109));
+        assert_eq!(other.status, "unavailable");
+        assert!(other.message.contains("109"));
+    }
+
+    /// 状态字符串是前端 TS 联合类型的契约，改了会静默走错分支。
+    #[test]
+    fn local_api_state_serializes_camel_case_contract() {
+        let v = serde_json::to_value(LocalApiState {
+            status: "reserved",
+            message: "x".into(),
+        })
+        .unwrap();
+        assert_eq!(v["status"], "reserved");
+        assert_eq!(v["message"], "x");
+        // 只有两个字段：前端 interface 里没有多余项
+        assert_eq!(v.as_object().unwrap().len(), 2);
+    }
 
     fn head_for(body_len: usize) -> Vec<u8> {
         format!(

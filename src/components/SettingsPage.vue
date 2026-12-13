@@ -28,6 +28,9 @@ import {
 import { APP_LICENSE, APP_LICENSE_URL, NOTICES_FILE, OSS_GROUPS } from "../data/third-party";
 import { paneIn } from "../motion";
 
+defineProps<{ apiIssue: boolean }>();
+const emit = defineEmits<{ "check-api": []; "show-api": [] }>();
+
 /// <details> 原生折叠的“连点保护”：快速连点会「开→关」抵消，看起来像第一次没响应。
 /// 350ms 内的重复点击直接取消默认行为，保留第一次点击的结果（仍可用键盘 Enter/Space 操作）。
 let lastDetailAt = 0;
@@ -87,7 +90,7 @@ const {
   unitRate,
   unitTemp,
   unitDuration,
-  theme,
+  startupBusy, startupKnown, startupError, loadAutostart, retrySave,
   toggleAutostart,
   openDevtools,
 } = useSettings();
@@ -162,7 +165,7 @@ function setUnitDuration(v: string | number): void {
 // ---- 稳定分类入口 ----
 // S01：五类一眼可达，类内纵向设置行，不再靠双列长滚动找设置项。
 // 使用 aria tab 模式 + 左右方向键，Tab 顺序与视觉阅读顺序一致。
-type CatId = "general" | "appearance" | "perf" | "logs" | "about";
+type CatId = "general" | "appearance" | "units" | "perf" | "logs" | "about";
 interface Category {
   id: CatId;
   label: string;
@@ -170,8 +173,9 @@ interface Category {
 const categories: Category[] = [
   { id: "general", label: "通用" },
   { id: "appearance", label: "主题" },
+  { id: "units", label: "单位" },
   { id: "perf", label: "性能与数据源" },
-  { id: "logs", label: "日志与单位" },
+  { id: "logs", label: "日志与快照" },
   { id: "about", label: "关于" },
 ];
 const catIds = categories.map((c) => c.id);
@@ -224,7 +228,7 @@ function onTabKey(e: KeyboardEvent, index: number): void {
 
 // ---- 自动保存状态（S02）----
 // 状态只来自 useSettings 的真实 ref，不伪造「已保存」；失败时说明当前生效值可能仍是上次保存值。
-const retrying = ref(false);
+
 type SaveState = "reading" | "saving" | "saved" | "failed" | "readFailed";
 const saveState = computed<SaveState>(() => {
   if (settingsSaving.value) return "saving";
@@ -246,37 +250,6 @@ const saveText = computed(() => {
   }
 });
 
-/// 完整快照：只在“失败后重试写入”时用，字段与 useSettings 的 Settings 一一对应。
-function settingsPatch() {
-  return {
-    theme: theme.value,
-    devtools: devtools.value,
-    closeToTray: closeToTray.value,
-    silentStart: silentStart.value,
-    logging: logging.value,
-    logLevel: logLevel.value,
-    highFps: highFps.value,
-    hybridCompat: hybridCompat.value,
-    unitMode: unitMode.value,
-    unitCapacity: unitCapacity.value,
-    unitRate: unitRate.value,
-    unitTemp: unitTemp.value,
-    unitDuration: unitDuration.value,
-  };
-}
-async function retrySave(): Promise<void> {
-  if (retrying.value || settingsSaving.value || !settingsReady.value) return;
-  retrying.value = true;
-  try {
-    await invoke("settings_set", { patch: settingsPatch() });
-    // 只有真实写入成功才清掉错误；失败继续保留原因。
-    settingsError.value = "";
-  } catch (e) {
-    settingsError.value = `保存设置失败，未确认的更改已回滚：${e}`;
-  } finally {
-    retrying.value = false;
-  }
-}
 
 // ---- 数据源：LibreHardwareService（第三方组件，MPL-2.0）----
 // 状态来自 useLhwsState 的单例：首页自检弹窗里点「一键安装 / 重新启动」后，
@@ -294,13 +267,15 @@ const lhwsTagType = computed<"success" | "warning" | "info">(() => {
 });
 
 /// 只有确认“未安装”才给一键安装，检测中不冒充未安装。
-const needInstall = computed(() => lhws.value?.installed === false);
+const checking = ref(false);
+const checkError = ref("");
+const needInstall = computed(() => lhws.value?.status === 'notInstalled');
 /// 装好了但没在正常发布数据 = 需要恢复动作（此时才把“重新启动”提为主操作）。
 const needRecover = computed(() => {
   const s = lhws.value;
   return !!s && s.installed && s.status !== "running";
 });
-const lhwsMsgBad = computed(() => /失败|错误|异常|不可用/.test(lhwsMsg.value));
+const lhwsMsgBad = ref(false);
 
 /// 状态下方的一句解释（点明"装好了但没在跑"和"没装"的区别）
 function stateHint(s: LhwsState | null): string {
@@ -319,24 +294,40 @@ function stateHint(s: LhwsState | null): string {
   }
 }
 
+function recheckSources() {
+  emit("check-api");
+  void refreshLhws();
+}
+
 async function refreshLhws() {
+  if (checking.value) return;
+  if (!lhwsBusy.value) {
+    lhwsMsg.value = "";
+    lhwsMsgBad.value = false;
+  }
+  checking.value = true;
+  checkError.value = "";
   try {
     await fetchLhwsState();
-    lhwsMsg.value = "";
   } catch (e) {
-    lhwsMsg.value = String(e);
+    checkError.value = `检测失败：${e}`;
+  } finally {
+    checking.value = false;
   }
 }
 
 async function installLhws() {
   lhwsBusy.value = true;
   lhwsMsg.value = "";
+  lhwsMsgBad.value = false;
   watchProgress();
   try {
     const s = await installLhwsState();
-    lhwsMsg.value = s.running ? "" : "安装已完成，但服务还没在发布数据 —— 可点「重新启动」。";
+    lhwsMsg.value = s.status === 'running' ? '安装完成，数据已就绪' : '安装命令已完成，请根据服务状态重新检测。';
   } catch (e) {
+    lhwsMsgBad.value = true;
     lhwsMsg.value = `安装失败：${e}`;
+    await refreshLhws();
   } finally {
     unwatchProgress();
     lhwsBusy.value = false;
@@ -346,12 +337,14 @@ async function installLhws() {
 /// 重新启动服务（停 → 起 → 等数据就绪）。失败也要刷新状态，让用户看到真实情况。
 async function restartLhws() {
   lhwsBusy.value = true;
+  lhwsMsgBad.value = false;
   lhwsMsg.value = "正在重新启动服务（会弹一次 UAC，请确认）…";
   try {
-    lhws.value = await restartLhwsState();
+    await restartLhwsState();
     lhwsMsg.value = "";
   } catch (e) {
-    lhwsMsg.value = String(e);
+    lhwsMsgBad.value = true;
+    lhwsMsg.value = `重启失败：${e}`;
   } finally {
     await refreshLhws();
     lhwsBusy.value = false;
@@ -366,11 +359,13 @@ function askUninstall() {
 
 async function uninstallLhws() {
   lhwsBusy.value = true;
+  lhwsMsgBad.value = false;
   lhwsMsg.value = "正在卸载（会弹一次 UAC）…";
   try {
-    lhws.value = await uninstallLhwsState();
-    lhwsMsg.value = "已卸载";
+    const result = await uninstallLhwsState();
+    lhwsMsg.value = result.status === 'notInstalled' ? '已卸载' : '卸载命令已完成，请确认服务状态。';
   } catch (e) {
+    lhwsMsgBad.value = true;
     lhwsMsg.value = `卸载失败：${e}`;
   } finally {
     await refreshLhws();
@@ -384,7 +379,7 @@ function confirmUninstall() {
   void uninstallLhws();
 }
 
-const openUrl = (url: string) => invoke("open_url", { url }).catch(() => {});
+const openUrl = (url: string) => invoke("open_url", { url }).catch(e => ElMessage.error(`打开链接失败：${e}`));
 
 onMounted(() => {
   measureInkSoon();
@@ -460,13 +455,13 @@ onUnmounted(() => {
         <span class="se-note">
           {{
             settingsReady
-              ? "当前生效值可能仍是上次保存的值；可重试写入当前设置。"
+              ? "重试会重新提交刚才未能保存的修改。"
               : "设置尚未读取，修改暂不会保存；请先重新读取。"
           }}
         </span>
       </div>
       <el-button v-if="!settingsReady" size="small" @click="loadSettings">重新读取</el-button>
-      <el-button v-else size="small" :loading="retrying" @click="retrySave">重试保存</el-button>
+      <el-button v-else size="small" :loading="settingsSaving" @click="retrySave">重试保存</el-button>
     </div>
 
     <!-- ================= 通用 ================= -->
@@ -491,9 +486,11 @@ onUnmounted(() => {
           <div class="row-main">
             <div class="row-title">开机自启动</div>
             <p class="row-desc">登录 Windows 后自动启动佳点监控。</p>
+            <p v-if="startupError" class="src-msg bad" role="alert">{{ startupError }}</p>
           </div>
           <div class="row-ctl">
-            <el-switch v-model="autostart" aria-label="开机自启动" @change="toggleAutostart" />
+            <el-button v-if="!startupKnown" size="small" :loading="startupBusy" @click="loadAutostart">{{ startupBusy ? '读取中' : '重新读取' }}</el-button>
+            <el-switch v-else v-model="autostart" :loading="startupBusy" aria-label="开机自启动" @change="toggleAutostart" />
           </div>
         </div>
 
@@ -643,13 +640,18 @@ onUnmounted(() => {
               <Icon icon="line-md:cloud-alt-download" /><span>数据源</span>
             </span>
             <span class="head-sub">LibreHardwareService</span>
-            <el-tag class="head-tag" :type="lhwsTagType" round size="small" effect="plain">
-              {{ lhws ? lhws.statusText : "检测中…" }}
+            <el-tag class="head-tag" :type="checkError ? 'danger' : checking ? 'info' : lhwsTagType" round size="small" effect="plain">
+              {{ checkError ? '检测失败' : checking ? '检测中…' : lhws?.statusText || '状态未知' }}
             </el-tag>
           </div>
         </template>
 
-        <p class="src-hint">{{ stateHint(lhws) }}</p>
+        <p v-if="checkError" class="src-msg bad" role="alert">{{ checkError }}</p>
+        <p v-else class="src-hint">{{ stateHint(checking ? null : lhws) }}</p>
+        <p v-if="apiIssue" class="src-hint">
+          面板数据接口异常，实时指标可能无法更新。
+          <el-button link type="primary" @click="emit('show-api')">查看原因</el-button>
+        </p>
 
         <!-- 下载 / 安装进度：只在有任务时出现。来源、第几次尝试、速度都写出来，
              用户能判断"是在下"还是"在换源重试"。 -->
@@ -674,11 +676,13 @@ onUnmounted(() => {
 
         <!-- 按钮层级：正常运行时「重新启动 / 重新检测」同为次要；异常才突出恢复；卸载始终危险样式 -->
         <div class="set-actions">
-          <template v-if="needInstall">
+          <el-button v-if="checking || checkError || !lhws || lhws.status === 'unknown'"
+            :loading="checking" :disabled="lhwsBusy" @click="recheckSources">重新检测</el-button>
+          <template v-else-if="needInstall">
             <el-button type="primary" :loading="lhwsBusy" @click="installLhws">
               {{ lhwsBusy ? "处理中…" : "一键安装" }}
             </el-button>
-            <el-button :disabled="lhwsBusy" @click="refreshLhws">重新检测</el-button>
+            <el-button :disabled="lhwsBusy" @click="recheckSources">重新检测</el-button>
           </template>
           <template v-else>
             <el-button
@@ -688,7 +692,7 @@ onUnmounted(() => {
             >
               {{ lhwsBusy ? "处理中…" : "重新启动" }}
             </el-button>
-            <el-button :disabled="lhwsBusy" @click="refreshLhws">重新检测</el-button>
+            <el-button :disabled="lhwsBusy" @click="recheckSources">重新检测</el-button>
             <el-button
               v-if="lhws?.installed"
               type="danger"
@@ -701,12 +705,12 @@ onUnmounted(() => {
           </template>
         </div>
 
-        <p v-if="lhws?.installed" class="src-impact">
+        <p v-if="!checkError && !checking && lhws?.installed" class="src-impact">
           卸载会移除温度 / 功耗 / 风扇等指标（网络与磁盘容量不受影响）；执行前会先弹确认框，可取消。
         </p>
 
         <!-- 状态消息常驻占位，避免反复出现/消失时卡片高度跳动 -->
-        <p class="src-msg keep" :class="{ bad: lhwsMsgBad }">{{ lhwsMsg }}</p>
+        <p role="status" class="src-msg keep" :class="{ bad: lhwsMsgBad }">{{ lhwsMsg }}</p>
 
         <details class="row-details">
           <summary @click="guardDetail">
@@ -720,11 +724,15 @@ onUnmounted(() => {
         </details>
       </el-card>
 
+    </section>
+
+    <section v-show="cat === 'logs'" id="set-pane-logs" class="cat-pane"
+      role="tabpanel" aria-labelledby="set-tab-logs" tabindex="0">
       <el-card class="set-card" shadow="never">
         <template #header>
           <div class="panel-head">
             <span class="panel-title">
-              <Icon icon="line-md:cloud-alt-download" /><span>进阶数据</span>
+              <Icon icon="line-md:cloud-alt-download" /><span>传感器快照</span>
             </span>
             <span class="head-sub">全部传感器快照</span>
           </div>
@@ -749,17 +757,7 @@ onUnmounted(() => {
           </div>
         </div>
       </el-card>
-    </section>
 
-    <!-- ================= 日志与单位 ================= -->
-    <section
-      v-show="cat === 'logs'"
-      id="set-pane-logs"
-      class="cat-pane"
-      role="tabpanel"
-      aria-labelledby="set-tab-logs"
-      tabindex="0"
-    >
       <el-card class="set-card" shadow="never">
         <template #header>
           <div class="panel-head">
@@ -807,6 +805,10 @@ onUnmounted(() => {
         </div>
       </el-card>
 
+    </section>
+
+    <section v-show="cat === 'units'" id="set-pane-units" class="cat-pane"
+      role="tabpanel" aria-labelledby="set-tab-units" tabindex="0">
       <el-card class="set-card" shadow="never">
         <template #header>
           <div class="panel-head">
@@ -1050,7 +1052,7 @@ onUnmounted(() => {
 .cat-ink {
   position: absolute;
   left: 0;
-  bottom: -1px;
+  bottom: 0;
   height: 2px;
   border-radius: 2px;
   background: var(--accent);
@@ -1068,8 +1070,9 @@ onUnmounted(() => {
   position: relative;
   flex: none;
   min-height: 32px;
-  margin-right: 18px;
-  padding: 0 1px;
+  margin-right: 4px;
+  padding: 0 9px;
+  border-radius: 6px 6px 0 0;
   border: none;
   background: transparent;
   color: var(--sub);
@@ -1077,10 +1080,14 @@ onUnmounted(() => {
   line-height: 1.2;
   white-space: nowrap;
   cursor: pointer;
-  transition: color 140ms ease;
+  transition: color 140ms ease, background-color 140ms ease;
 }
-.cat-tab:last-child {
-  margin-right: 0;
+.cat-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.cat-tab:is(:hover, .on) {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 .cat-tab:hover {
   color: var(--fg);

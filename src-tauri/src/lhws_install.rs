@@ -869,7 +869,9 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 ///
 /// 装卸、重启服务都需要管理员：普通交互用户的服务默认 DACL 里没有 `SERVICE_START`，
 /// 所以一律走 `runas`（会弹一次 UAC）。
-fn run_elevated(file: &str, params: &str, timeout_ms: u32) -> Result<u32, String> {
+///
+/// 也供 `api::local_api_repair` 重启 WinNAT 复用（端口被保留段占用时）。
+pub(crate) fn run_elevated(file: &str, params: &str, timeout_ms: u32) -> Result<u32, String> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
     use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
@@ -885,10 +887,22 @@ fn run_elevated(file: &str, params: &str, timeout_ms: u32) -> Result<u32, String
     info.lpFile = f.as_ptr();
     info.lpParameters = p.as_ptr();
     info.nShow = SW_HIDE as i32;
+    // `ShellExecuteExW` 会一直阻塞到用户对 UAC 做出选择。这段是**人在操作**的时间，
+    // 下面的 `timeout_ms` 只约束提权之后的实际工作，两者不能混在一起算。
+    let consent_start = std::time::Instant::now();
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        return Err("提权被取消或失败（UAC 未通过？）".into());
+        // 带上错误码：1223=用户取消，其它值说明根本没弹出 UAC（无交互桌面 / 被策略拦）。
+        let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        let hint = match err {
+            1223 => "已取消授权".into(),
+            _ => format!("提权请求未弹出（错误码 {err}）"),
+        };
+        return Err(format!("提权失败：{hint}"));
     }
-    crate::logging::info(&format!("已提权启动 {file} {params}，等待完成…"));
+    let consent_ms = consent_start.elapsed().as_millis();
+    crate::logging::info(&format!(
+        "UAC 授权等待 {consent_ms}ms（不计入修复耗时）；已提权启动 {file} {params}，等待完成…"
+    ));
     unsafe {
         let r = WaitForSingleObject(info.hProcess, timeout_ms);
         if r != 0 {

@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "jiadian-monitor"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -1899,6 +1899,8 @@ dependencies = [
  "tokio-tungstenite",
  "toml 1.1.8+spec-1.1.0",
  "ureq",
+ "webview2-com",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

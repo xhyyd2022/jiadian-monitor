@@ -8,17 +8,19 @@
 //! 3. `run_protocol()`：照协议发指令、挑回包、算电量与附加字段；
 //! 4. `spawn()`：后台线程定时枚举 + 轮询，结果放进 `STATE` 给界面和 HTTP API 用。
 //!
-//! 设计底线：**读不到就报错，不猜**。任何解析失败都变成一条 `error`，界面显示「未知」。
+//! 设计底线：**读不到就报错，不猜**。读取失败只保留带时间标识的上次有效电量。
 
 pub mod expr;
 pub mod hid;
+mod history;
+mod poller;
+pub use poller::{discover, refresh, spawn};
 pub mod model;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -178,7 +180,7 @@ pub fn load_cached() -> Result<Arc<Loaded>, String> {
     let stamp = dir_stamp(&dir);
     {
         let c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if c.stamp == stamp {
+        if c.stamp == stamp && c.loaded.as_ref().is_some_and(|l| l.dir == dir) {
             if let Some(ld) = &c.loaded {
                 return Ok(ld.clone());
             }
@@ -285,7 +287,7 @@ fn generic_fallback<'a>(ld: &'a Loaded, ep: &hid::Endpoint) -> Option<Resolved<'
 ///
 /// 场景：`index.toml` 登记的是 `3554:F503`，用户手里是换壳/换接收器的同款 —— PID 认得、VID 没收录。
 /// 老逻辑按 VID:PID 精确匹配，一台对不上就整台消失。这里把「同 PID 但不同 VID」的条目的档位
-/// 按顺序列出来，交给 `probe_once()` 真机试：谁先读回合法电量就用谁。
+/// 按顺序列出来，交给后台按设备试读：谁先读回合法电量就用谁。
 fn loose_candidates<'a>(ld: &'a Loaded, ep: &hid::Endpoint) -> Vec<Resolved<'a>> {
     let mut out: Vec<Resolved<'a>> = Vec::new();
     let mut seen: Vec<(String, String)> = Vec::new();
@@ -347,27 +349,6 @@ fn loose_candidates<'a>(ld: &'a Loaded, ep: &hid::Endpoint) -> Vec<Resolved<'a>>
         }
     }
     out
-}
-
-/// 打开设备真试一遍：先试只读档位（Feature / Input），再试要写查询帧的 Output 档位。
-/// 返回第一个读回合法电量的方案。
-///
-/// 只在「PID 命中、VID 没命中」时用，候选集来自同一 PID 的登记条目，不会拿无关设备的协议乱写。
-fn probe_once<'a>(ld: &'a Loaded, ep: &hid::Endpoint) -> Option<(Resolved<'a>, Readout)> {
-    let (read_only, writes): (Vec<Resolved<'a>>, Vec<Resolved<'a>>) = loose_candidates(ld, ep)
-        .into_iter()
-        .partition(|c| c.protocol.transport != Transport::Output);
-    for c in read_only.into_iter().chain(writes) {
-        let Ok(dev) = hid::HidDevice::open(ep) else {
-            continue;
-        };
-        if let Ok(out) = run_protocol(c.protocol, &dev, ep) {
-            if out.battery.is_some() {
-                return Some((c, out));
-            }
-        }
-    }
-    None
 }
 
 fn resolve<'a>(ld: &'a Loaded, ep: &hid::Endpoint) -> Option<Resolved<'a>> {
@@ -524,6 +505,7 @@ pub struct Reading {
     pub default_name: String,
     /// 用户设的名字（`settings.ini`）；`None` = 没改过。
     pub custom_name: Option<String>,
+    /// `pending` 等待首次采集 / `identifying` 补充识别 / `busy` 被占用 /
     /// `live` 正常 / `retrying` 失败但还没到休眠阈值 / `sleeping` 判定休眠 /
     /// `unavailable` 从来没读到过 / `unsupported` 认得品牌但没匹配上协议。
     pub state: String,
@@ -573,6 +555,11 @@ impl Reading {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    /// 上一轮是否成功读到协议库。
+    ///
+    /// ⚠️ 初始快照（[`Snapshot::EMPTY`]）里它是 **false**，但 `updated_ms == 0`
+    /// 表示"还没跑过第一轮"，**不代表读取失败**。判断读失败必须同时看 `updated_ms > 0`，
+    /// 否则进程刚启动、轮询线程还没被唤醒时会误报「协议库读取失败」。
     pub ok: bool,
     /// 目录的相对标签，形如 `<程序目录>\peripherals`。
     ///
@@ -605,8 +592,7 @@ impl Snapshot {
 
 static STATE: Mutex<Snapshot> = Mutex::new(Snapshot::EMPTY);
 
-/// 最近一次有人取外设快照的时间（毫秒）。没人看的时候轮询线程降频，
-/// 避免每 3 秒去开一次鼠标/键盘，和厂商上位机抢设备。
+/// 最近一次有人取外设快照的时间（毫秒）。空闲时停止发起设备读取。
 static LAST_CONSUMER_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn touch_consumer() {
@@ -643,7 +629,15 @@ fn publish(snap: Snapshot) {
 
 /// 快照的 JSON 形式，给 HTTP API 与 Tauri 命令用。
 pub fn json() -> serde_json::Value {
-    serde_json::to_value(snapshot()).unwrap_or_else(|e| {
+    snapshot_json(snapshot())
+}
+
+pub fn api_json() -> serde_json::Value {
+    snapshot_json(poller::api_snapshot())
+}
+
+fn snapshot_json(snap: Snapshot) -> serde_json::Value {
+    serde_json::to_value(snap).unwrap_or_else(|e| {
         serde_json::json!({ "ok": false, "devices": [], "errors": [format!("序列化失败：{e}")] })
     })
 }
@@ -972,17 +966,6 @@ fn run_protocol(
 
 // ---------------------------------------------------------------- 一轮轮询
 
-struct DevState {
-    streak: u32,
-    /// 是否成功读到过电量。**休眠必须先有成功读数**：从来没读到过的设备是
-    /// 「不支持/被独占」，不该被当成「睡着了」。
-    ever_ok: bool,
-    next_due: Instant,
-    last: Option<Reading>,
-    /// 判定进入休眠的时刻（毫秒时间戳）；`None` = 没在睡。
-    asleep_since_ms: Option<u64>,
-}
-
 /// 设备身份：`VID:PID` + 同型号内的**实例短指纹**。
 ///
 /// 为什么需要指纹：两只同型号鼠标的 VID:PID 完全一样，只按 VID:PID 聚合会把它们
@@ -1017,18 +1000,18 @@ fn jitter_for(dk: &DevKey) -> Duration {
 
 /// 连续失败几次判定为休眠。
 const SLEEP_STREAK: u32 = 3;
-/// 刚睡着的头一分钟按正常间隔探测：用户随手动一下鼠标就能立刻恢复。
-const SLEEP_FAST_MS: u64 = 60_000;
-/// 之后放慢到 10 秒一次：既省 CPU，又不会让「醒来」等太久。
-const SLEEP_SLOW_MS: u64 = 10_000;
-
-fn fingerprint(seed: &str) -> String {
+fn instance_hash(seed: &str) -> u64 {
     // FNV-1a：短、稳定、不用引依赖。指纹只用于区分实例，不做安全用途。
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in seed.as_bytes() {
         h ^= u64::from(*b);
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
+    h
+}
+
+fn fingerprint(seed: &str) -> String {
+    let h = instance_hash(seed);
     format!("{:04x}", ((h >> 32) as u16) ^ (h as u16))
 }
 
@@ -1038,15 +1021,18 @@ fn path_instance(path: &str) -> String {
     path.split('#').nth(2).unwrap_or(path).to_string()
 }
 
-/// 一只物理设备的实例短指纹（4 位十六进制）。
-fn instance_of(ep: &hid::Endpoint) -> String {
+fn instance_seed(ep: &hid::Endpoint) -> String {
     if !ep.container.is_empty() {
-        fingerprint(&format!("c:{}", ep.container))
+        format!("c:{}", ep.container)
     } else if !ep.serial.trim().is_empty() {
-        fingerprint(&format!("s:{}", ep.serial.trim()))
+        format!("s:{}", ep.serial.trim())
     } else {
-        fingerprint(&format!("p:{}", path_instance(&ep.path)))
+        format!("p:{}", path_instance(&ep.path))
     }
+}
+
+fn instance_of(ep: &hid::Endpoint) -> String {
+    fingerprint(&instance_seed(ep))
 }
 
 fn key_of(ep: &hid::Endpoint) -> DevKey {
@@ -1098,570 +1084,6 @@ fn effective_name(
         Some(n) => (n.clone(), Some(n.clone())),
         None => (default_name.to_string(), None),
     }
-}
-
-struct Poller {
-    /// 按**物理设备**记状态（VID:PID + 实例指纹），不是按 VID:PID。
-    devs: BTreeMap<DevKey, DevState>,
-    /// 「PID 命中、VID 没命中」时试出来的结论：`(vid,pid) -> (品牌 key, 档位名)`。
-    /// 缓存住就不必每 3 秒重试一遍，设备拔掉后跟着 `devs` 一起清。
-    decided: BTreeMap<(u16, u16), (String, String)>,
-    /// 上一次「整轮全失败」告警的时间。连续多轮全失败时只按间隔记日志，
-    /// 否则设备都睡着的时候每轮都刷一条 WARN，日志会被噪音淹没。
-    last_allfail_warn: Option<Instant>,
-}
-
-/// 「整轮全失败」告警的最小间隔。
-const ALLFAIL_WARN_EVERY: Duration = Duration::from_secs(600);
-
-impl Poller {
-    fn new() -> Poller {
-        Poller {
-            devs: BTreeMap::new(),
-            decided: BTreeMap::new(),
-            last_allfail_warn: None,
-        }
-    }
-
-    /// 用户点「刷新」：把所有设备标成立即到期，下一轮真的去读一次。
-    fn force_due(&mut self) {
-        let now = Instant::now();
-        for st in self.devs.values_mut() {
-            st.next_due = now;
-            st.asleep_since_ms = None;
-        }
-    }
-
-    fn run_round(&mut self) -> Snapshot {
-        let mut snap = Snapshot {
-            updated_ms: now_ms(),
-            // 屏蔽列表每轮现取：界面手动加/删后，下一次快照就能看到。
-            blocked: crate::settings::current().blocked_peripherals,
-            ..Snapshot::EMPTY
-        };
-
-        let ld = match load_cached() {
-            Ok(l) => l,
-            Err(e) => {
-                // 目录或 index.toml 有问题：清空缓存，界面显示原因
-                self.devs.clear();
-                snap.ok = false;
-                snap.errors.push(e);
-                return snap;
-            }
-        };
-        snap.dir_label = dir_label(&ld.dir);
-        snap.exe_name = exe_name();
-        // 电量变化很慢：默认/最小 30 秒一轮；每轮打开设备读一次就关闭（Drop），
-        // 不在两次轮询之间持有 HID 句柄，避免和官方上位机长期抢设备。
-        snap.poll_ms = ld.index.poll.interval_ms.max(30_000);
-        snap.ok = true;
-        snap.errors = ld.errors.clone();
-
-        let endpoints = match hid::list_endpoints() {
-            Ok(v) => v,
-            Err(e) => {
-                snap.ok = false;
-                snap.errors.push(format!("枚举 HID 失败：{e}"));
-                // 枚举是**系统级**查询：失败通常是一次瞬断（USB 选择性挂起、切换桌面/锁屏、
-                // 驱动正好在忙），不代表每台设备都被拔了。这里沿用上一轮读数、只标 stale，
-                // 不能让整页设备在同一秒全部消失 / 变成“已断开”。
-                snap.devices = self
-                    .devs
-                    .values()
-                    .filter_map(|st| st.last.clone())
-                    .map(|mut r| {
-                        r.stale = true;
-                        r.online = false;
-                        if r.state == "live" {
-                            r.state = "retrying".into();
-                        }
-                        r
-                    })
-                    .collect();
-                crate::logging::warn(&format!(
-                    "[peripherals] 枚举 HID 失败，沿用上一轮读数（{} 台）：{e}",
-                    snap.devices.len()
-                ));
-                return snap;
-            }
-        };
-
-        // 用户改过的外设名（`settings.ini` 的 [peripherals.names]）。每轮现取，
-        // 这样界面上改完、甚至手改 ini 存盘后，下一轮就生效。
-        let names = crate::settings::current().peripheral_names;
-        // 同一只**物理设备**只保留一个方案，品牌专用优先于通用兜底。
-        let mut chosen: BTreeMap<DevKey, Resolved<'_>> = BTreeMap::new();
-        // 品牌认得、但没有档位匹配上端点的设备：照常列出来，只是读数未知。
-        let mut unmatched: BTreeMap<DevKey, Vec<&hid::Endpoint>> = BTreeMap::new();
-        for ep in &endpoints {
-            if ep.input_len == 0 && ep.output_len == 0 && ep.feature_len == 0 {
-                continue;
-            }
-            // 自家屏幕设备：别当外设、别开会它（推帧正占着）。
-            if is_target_screen(ep.vid, ep.pid) {
-                continue;
-            }
-            let r = match resolve(&ld, ep) {
-                Some(r) => Some(r),
-                None => {
-                    // 精确匹配失败：如果「PID 命中、VID 没命中」，就真机试一遍候选档位，
-                    // 试出来的结论按 (VID,PID) 缓存，后面几轮直接复用，不反复开设备。
-                    let key = (ep.vid, ep.pid);
-                    let cached = self.decided.get(&key).cloned();
-                    let hit = cached.and_then(|(bk, pn)| {
-                        loose_candidates(&ld, ep)
-                            .into_iter()
-                            .find(|c| c.brand_key == bk && c.protocol_name == pn)
-                    });
-                    match hit {
-                        Some(r) => Some(r),
-                        None => match probe_once(&ld, ep) {
-                            Some((r, _out)) => {
-                                self.decided
-                                    .insert(key, (r.brand_key.to_string(), r.protocol_name.to_string()));
-                                Some(r)
-                            }
-                            None => None,
-                        },
-                    }
-                }
-            };
-            let Some(r) = r else {
-                if entry_only(&ld, ep.vid, ep.pid).is_some() {
-                    unmatched.entry(key_of(ep)).or_default().push(ep);
-                }
-                continue;
-            };
-            let dk = key_of(ep);
-            match chosen.get_mut(&dk) {
-                Some(cur) => {
-                    if cur.brand_key == "generic" && r.brand_key != "generic" {
-                        *cur = r;
-                    }
-                }
-                None => {
-                    chosen.insert(dk, r);
-                }
-            }
-        }
-        // 已经能读的设备不该再出现在「没匹配上」里。
-        for k in chosen.keys() {
-            unmatched.remove(k);
-        }
-        // 试出来的结论只对当前还在的设备有效；按型号判断，同型号多只共用一次探测结果。
-        self.decided.retain(|k, _| {
-            chosen.keys().any(|d| d.model() == *k) || unmatched.keys().any(|d| d.model() == *k)
-        });
-
-        // 本轮没出现的设备直接忘掉：拔掉、接收器断开、蓝牙断连都算消失，
-        // 列表里就该立刻没有——名字留在 settings.ini 里，插回来还在。
-        let seen: Vec<DevKey> = chosen.keys().chain(unmatched.keys()).cloned().collect();
-        self.devs.retain(|k, _| seen.contains(k));
-
-        let base = Duration::from_millis(snap.poll_ms);
-        // 整轮结果计数 + 失败前的休眠快照：全失败时用来回滚“每台都睡着”的误判。
-        let mut attempted = 0u32;
-        let mut failed = 0u32;
-        let pre_sleep: BTreeMap<DevKey, (u32, Option<u64>)> = self
-            .devs
-            .iter()
-            .map(|(k, st)| (k.clone(), (st.streak, st.asleep_since_ms)))
-            .collect();
-        for (dk, res) in &chosen {
-            let (vid, pid) = dk.model();
-            let ep = match endpoints.iter().find(|e| {
-                e.vid == vid
-                    && e.pid == pid
-                    && instance_of(e) == dk.inst
-                    && match_endpoint(res.protocol.match_spec.as_ref(), e)
-            }) {
-                Some(e) => e,
-                None => continue,
-            };
-
-            let now = Instant::now();
-            let st = self.devs.entry(dk.clone()).or_insert(DevState {
-                streak: 0,
-                ever_ok: false,
-                next_due: now,
-                last: None,
-                asleep_since_ms: None,
-            });
-
-            if now < st.next_due {
-                if let Some(mut r) = st.last.clone() {
-                    // 只是「还没到下一次轮询时间」，不是读取失败：
-                    // 保留上一次真实状态（live/sleeping/busy/unavailable），只把读数标成缓存。
-                    // 以前这里会强制改成 retrying，轮询间隔一拉长，所有正常设备都会显示
-                    // “可能休眠·重试中”，容易被当成设备坏了。
-                    r.stale = r.state == "live";
-                    r.asleep_since_ms = st.asleep_since_ms;
-                    apply_names(&mut r, &names);
-                    snap.devices.push(r);
-                }
-                continue;
-            }
-
-            let model = res
-                .entry
-                .and_then(|e| e.model.clone())
-                .unwrap_or_else(|| ep.product.clone());
-            let default_name = Reading::name_of(res.brand_name, &model);
-            let (name, custom) = effective_name(&names, dk, &default_name);
-            let mut reading = Reading {
-                vid: format!("{vid:04X}"),
-                pid: format!("{pid:04X}"),
-                brand: res.brand_name.to_string(),
-                brand_key: res.brand_key.to_string(),
-                model: model.clone(),
-                name,
-                instance: dk.inst.clone(),
-                default_name,
-                custom_name: custom,
-                state: "retrying".into(),
-                last_seen_ms: st
-                    .last
-                    .as_ref()
-                    .map(|r| r.last_seen_ms)
-                    .unwrap_or(0),
-                asleep_since_ms: st.asleep_since_ms,
-                category: res
-                    .entry
-                    .and_then(|e| e.category.clone())
-                    .unwrap_or_else(|| "Other".into()),
-                protocol: res.protocol_name.to_string(),
-                transport: res.protocol.transport.label().to_string(),
-                note: {
-                    // 条目认得 PID、但不认得这个 VID：说明档位是「试」出来的，得写在界面上，
-                    // 不然用户以为这个 VID 已经被正式收录了。
-                    let loose = res
-                        .entry
-                        .map(|e| !e.accepts(ep.vid, ep.pid))
-                        .unwrap_or(false);
-                    let base = res
-                        .entry
-                        .and_then(|e| e.note.clone())
-                        .or_else(|| res.protocol.note.clone());
-                    if loose {
-                        Some(match base {
-                            Some(t) => format!("PID 命中、VID 未收录，档位是自动试出来的；{t}"),
-                            None => "PID 命中、VID 未收录，档位是自动试出来的".to_string(),
-                        })
-                    } else {
-                        base
-                    }
-                },
-                supported: true,
-                ..Reading::default()
-            };
-
-            attempted += 1;
-            let result = hid::HidDevice::open(ep).and_then(|dev| run_protocol(res.protocol, &dev, ep));
-            match result {
-                Ok(out) => {
-                    if let Some(since) = st.asleep_since_ms.take() {
-                        crate::logging::info(&format!(
-                            "[peripherals] {} 已恢复（休眠 {} 秒）",
-                            dk.label(),
-                            now_ms().saturating_sub(since) / 1000
-                        ));
-                    }
-                    reading.online = true;
-                    reading.state = "live".into();
-                    reading.battery = out.battery;
-                    reading.charging = out.charging;
-                    reading.extras = out.extras;
-                    if let Some(m) = out.model {
-                        reading.model = m.clone();
-                        reading.default_name = Reading::name_of(res.brand_name, &m);
-                        let (name, custom) = effective_name(&names, dk, &reading.default_name);
-                        reading.name = name;
-                        reading.custom_name = custom;
-                    }
-                    reading.last_seen_ms = now_ms();
-                    reading.asleep_since_ms = None;
-                    st.streak = 0;
-                    st.ever_ok = true;
-                    // 每台设备错开 0–3s，避免同一秒集中打开多只设备、和官方上位机撞车。
-                    st.next_due = now + base + jitter_for(dk);
-                }
-                Err(e) => {
-                    // 被厂商上位机/驱动独占：既不是休眠也不是断开，单独标记并放慢探测，
-                    // 避免我们每 3 秒抢一次、把官方软件挤掉。
-                    if is_occupied(&e) {
-                        reading.online = false;
-                        reading.charging = None;
-                        if let Some(prev) = &st.last {
-                            reading.battery = prev.battery;
-                            reading.last_seen_ms = prev.last_seen_ms;
-                        }
-                        reading.stale = reading.battery.is_some();
-                        reading.state = "busy".into();
-                        reading.error = Some(e);
-                        st.next_due = now + base.max(Duration::from_millis(60_000));
-                        st.last = Some(reading.clone());
-                        snap.devices.push(reading);
-                        continue;
-                    }
-                    st.streak = st.streak.saturating_add(1);
-                    failed += 1;
-                    // 只有「曾经读到过」的设备才谈得上休眠；从没读到过是「读不到」。
-                    let state = state_of(st.ever_ok, st.streak);
-                    let sleeping = state == "sleeping";
-                    if sleeping && st.asleep_since_ms.is_none() {
-                        st.asleep_since_ms = Some(now_ms());
-                        crate::logging::info(&format!(
-                            "[peripherals] {} 进入休眠（连续 {SLEEP_STREAK} 次读不到：{e}）",
-                            dk.label()
-                        ));
-                    }
-                    reading.online = false;
-                    reading.charging = None;
-                    reading.error = Some(e);
-                    // 休眠时保留上一次电量：用户要看到「睡着前是多少」，而不是一个破折号。
-                    if let Some(prev) = &st.last {
-                        reading.battery = prev.battery;
-                        reading.last_seen_ms = prev.last_seen_ms;
-                    }
-                    reading.stale = reading.battery.is_some();
-                    reading.asleep_since_ms = st.asleep_since_ms;
-                    reading.state = state.to_string();
-                    // 刚睡着的头一分钟按正常间隔探测（随手动一下鼠标就能恢复），
-                    // 之后放慢到 10 秒，避免整轮都在开设备。
-                    let slept_for = st
-                        .asleep_since_ms
-                        .map(|t| now_ms().saturating_sub(t))
-                        .unwrap_or(0);
-                    let slow = slept_for >= SLEEP_FAST_MS;
-                    st.next_due = now
-                        + if slow {
-                            base.max(Duration::from_millis(SLEEP_SLOW_MS))
-                        } else {
-                            base
-                        };
-                }
-            }
-            st.last = Some(reading.clone());
-            snap.devices.push(reading);
-        }
-
-        // 整轮**全部**读取失败：更像系统级瞬断（USB 挂起 / 切换桌面 / 被别的程序统占），
-        // 不是每台设备各自进入休眠。回滚本轮的休眠累计，只保留“重试中”，
-        // 避免界面上一秒之内所有设备一起变成“已断开 / 休眠”。
-        if attempted >= 2 && failed == attempted {
-            for (k, (streak, since)) in &pre_sleep {
-                if let Some(st) = self.devs.get_mut(k) {
-                    st.streak = *streak;
-                    st.asleep_since_ms = *since;
-                }
-            }
-            for r in snap.devices.iter_mut() {
-                if r.state == "sleeping" || r.state == "retrying" {
-                    // 系统级瞬断不是设备问题：有缓存读数的仍按“已读取”展示，
-                    // 只在没有历史值时保留“重试中”，避免整页一起变黄。
-                    r.state = if r.battery.is_some() {
-                        "live".into()
-                    } else {
-                        "retrying".into()
-                    };
-                    r.asleep_since_ms = None;
-                }
-            }
-            // 设备都睡着的时候每轮都会走到这里：只按间隔记 WARN，避免刷屏。
-            let due = self
-                .last_allfail_warn
-                .map(|t| t.elapsed() >= ALLFAIL_WARN_EVERY)
-                .unwrap_or(true);
-            if due {
-                self.last_allfail_warn = Some(Instant::now());
-                crate::logging::warn(&format!(
-                    "[peripherals] 本轮 {attempted} 台设备全部读取失败，按系统级瞬断处理（不累计休眠、不标断开；同类提示 10 分钟内不再重复）"
-                ));
-            }
-        } else {
-            // 有一台读成功就重置，下一次真的全失败时立刻能看见告警。
-            self.last_allfail_warn = None;
-        }
-
-        // 品牌认得但协议不匹配的设备：照样列出来，电量留空、原因写清楚。
-        for (dk, eps) in &unmatched {
-            let (vid, pid) = dk.model();
-            let Some((brand_key, brand_name, entry)) = entry_only(&ld, vid, pid) else {
-                continue;
-            };
-            // 型号优先用 index 里登记的；没登记就退回端点自报的产品名。
-            let model = entry
-                .model
-                .clone()
-                .or_else(|| {
-                    eps.iter()
-                        .map(|e| e.product.trim().to_string())
-                        .find(|s| !s.is_empty())
-                })
-                .unwrap_or_else(|| "未知型号".to_string());
-            let briefs: Vec<String> = eps.iter().map(|e| endpoint_brief(e)).collect();
-            let proto_hint = entry.protocol.as_deref().unwrap_or("default");
-            let default_name = Reading::name_of(brand_name, &model);
-            let (name, custom) = effective_name(&names, dk, &default_name);
-            snap.devices.push(Reading {
-                vid: format!("{vid:04X}"),
-                pid: format!("{pid:04X}"),
-                brand: brand_name.to_string(),
-                brand_key: brand_key.to_string(),
-                model: model.clone(),
-                name,
-                instance: dk.inst.clone(),
-                default_name,
-                custom_name: custom,
-                state: "unsupported".into(),
-                last_seen_ms: 0,
-                asleep_since_ms: None,
-                category: entry.category.clone().unwrap_or_else(|| "Other".into()),
-                protocol: String::new(),
-                transport: String::new(),
-                battery: None,
-                charging: None,
-                online: false,
-                stale: false,
-                supported: false,
-                note: entry.note.clone(),
-                error: Some(format!(
-                    "认得品牌，但 brands/{brand_key}.toml 里没有匹配这些端点的协议档位，电量未知；\
-                     已知端点：{}。要支持它就照 README.md 加一个 match 对得上的档位（当前 index 指向 {proto_hint}）",
-                    briefs.join("；")
-                )),
-                extras: BTreeMap::new(),
-            });
-        }
-
-        // `index.toml` 里查不到 VID:PID 的设备：以前直接静默丢弃，界面只剩一句「没有识别到已收录的外设」，
-        // 用户根本分不清「没插上 / 没收录 / 被厂商软件占着」。这里汇总成一行提示，只做展示，不参与读数。
-        let mut unknown: BTreeMap<(u16, u16), String> = BTreeMap::new();
-        for ep in &endpoints {
-            // 自家屏幕同样不算「未收录的外设」，别让它出现在提示里。
-            if is_target_screen(ep.vid, ep.pid) {
-                continue;
-            }
-            let dk = key_of(ep);
-            if chosen.contains_key(&dk) || unmatched.contains_key(&dk) {
-                continue;
-            }
-            if !looks_like_peripheral(ep) {
-                continue;
-            }
-            unknown
-                .entry((ep.vid, ep.pid))
-                .or_insert_with(|| ep.product.trim().to_string());
-        }
-        if !unknown.is_empty() {
-            let mut items: Vec<String> = unknown
-                .iter()
-                .map(|((v, p), name)| {
-                    if name.is_empty() {
-                        format!("{v:04X}:{p:04X}")
-                    } else {
-                        format!("{v:04X}:{p:04X}（{name}）")
-                    }
-                })
-                .collect();
-            let extra = items.len().saturating_sub(6);
-            items.truncate(6);
-            snap.errors.push(format!(
-                "未收录的 HID 设备：{}{}。在 peripherals/index.toml 的 devices 里补一条 vid/pid 就能开始识别",
-                items.join("、"),
-                if extra > 0 {
-                    format!(" 等 {} 个", items.len() + extra)
-                } else {
-                    String::new()
-                }
-            ));
-        }
-
-        // 屏蔽（隐藏）的外设：支持两种粒度——
-        //   `设备名`           同型号全部隐藏（只看 Windows/协议库读到的名字）
-        //   `设备名@短指纹`     只隐藏这一只（同型号多台时用）
-        // 读数照旧在后台轮询，取消屏蔽后马上就有数据，不用等下一次成功读取。
-        let blocked = snap.blocked.clone();
-        if !blocked.is_empty() {
-            snap.devices.retain(|r| {
-                let name = r.default_name.trim();
-                let inst = if r.instance.is_empty() {
-                    None
-                } else {
-                    Some(format!("{name}@{}", r.instance.to_ascii_lowercase()))
-                };
-                !blocked.iter().any(|b| {
-                    b.as_str() == name || inst.as_deref() == Some(b.as_str())
-                })
-            });
-        }
-
-        // 列表顺序：键盘 → 鼠标 → 耳机 → 其他，同类别按显示名；同型号多只再按指纹，
-        // 保证每次刷新顺序稳定，不会因为 HashMap 顺序乱跳。
-        fn rank(c: &str) -> u8 {
-            match c {
-                "Keyboard" => 0,
-                "Mouse" => 1,
-                "Headset" => 2,
-                _ => 3,
-            }
-        }
-        snap.devices.sort_by(|a, b| {
-            rank(&a.category)
-                .cmp(&rank(&b.category))
-                .then_with(|| a.name.cmp(&b.name))
-                .then_with(|| a.instance.cmp(&b.instance))
-        });
-        snap
-    }
-}
-
-/// 立刻重读协议库并重新轮询（界面点「刷新」用）。
-static FORCE: AtomicBool = AtomicBool::new(false);
-
-pub fn refresh() {
-    touch_consumer();
-    FORCE.store(true, Ordering::SeqCst);
-}
-
-/// 后台轮询线程。进程内只该调用一次。
-pub fn spawn() {
-    let _ = std::thread::Builder::new()
-        .name("peripherals".into())
-        .spawn(move || {
-            let mut poller = Poller::new();
-            loop {
-                let forced = FORCE.swap(false, Ordering::SeqCst);
-                // 15s 内没人取过快照（界面没开外设页、面板也没请求）→ 不读设备，
-                // 只低频检查；有人打开后 500ms 内恢复（用户点刷新则立刻穿透）。
-                let idle_ms = now_ms().saturating_sub(
-                    LAST_CONSUMER_MS.load(std::sync::atomic::Ordering::SeqCst),
-                );
-                if !forced && idle_ms > 15_000 {
-                    std::thread::sleep(Duration::from_millis(500));
-                    continue;
-                }
-                if forced {
-                    // 强制重读盘：清掉缓存戳，并让所有设备立刻到期
-                    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-                    c.stamp.clear();
-                    c.loaded = None;
-                    poller.force_due();
-                }
-                let started = Instant::now();
-                let snap = poller.run_round();
-                let interval = Duration::from_millis(snap.poll_ms.max(500));
-                publish(snap);
-                // 分小段睡，这样外部点刷新能在 200ms 内生效。
-                while started.elapsed() < interval {
-                    if FORCE.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-            }
-        });
 }
 
 // ---------------------------------------------------------------- 诊断入口
@@ -1897,9 +1319,7 @@ pub fn probe_dump() -> String {
 
 /// `--peripherals-dump`：跑一轮然后打印结果 JSON。
 pub fn dump_text() -> String {
-    let mut poller = Poller::new();
-    publish(poller.run_round());
-    serde_json::to_string_pretty(&snapshot()).unwrap_or_else(|e| format!("序列化失败：{e}"))
+    serde_json::to_string_pretty(&poller::dump()).unwrap_or_else(|e| format!("序列化失败：{e}"))
 }
 
 /// `--peripherals-selftest`：用每份协议自带的 `sample` 回放，返回 (检查数, 失败明细)。
@@ -2024,6 +1444,7 @@ mod tests {
 
     fn ep(container: &str, serial: &str, path: &str) -> hid::Endpoint {
         hid::Endpoint {
+            arrival: 0,
             path: path.to_string(),
             vid: 0x1532,
             pid: 0x0555,

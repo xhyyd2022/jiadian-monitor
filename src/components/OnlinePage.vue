@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { Icon } from "@iconify/vue";
 import { ElButton, ElCard, ElForm, ElFormItem, ElInput, ElTag } from "element-plus";
 import { useOnline, usesAdvanced, type OnlineSource } from "../composables/useOnline";
@@ -47,30 +47,21 @@ const saving = ref(false);
 const deleting = ref(false);
 /// 删除两段式：第一次点只把文案变成「确认删除」，第二次才真删
 const confirmDelete = ref(false);
+let deleteTimer: number | undefined;
+function resetDelete(): void {
+  clearTimeout(deleteTimer);
+  if (!confirmDelete.value) return;
+  confirmDelete.value = false;
+  formMsg.value = "";
+  formBad.value = false;
+}
+watch([title, description, v1p, v2], resetDelete);
 /// 列表页常驻的一行提示（操作结果）
 const listMsg = ref("");
 const listBad = ref(false);
 let listTimer: number | undefined;
 /// 折叠的「使用说明」（默认收起，不压过主操作）
 const helpOpen = ref(false);
-/// 小控件“按下即响应 + 350ms 防抖”（与其它页面一致）：
-/// 轻微指针漂移/掉帧时 click 可能不触发，用户在 pointerdown 就得到响应；
-/// 紧随其后的 click 被时间戳吞掉，键盘 Enter/Space 仍走 click。
-const PRESS_LOCK_MS = 350;
-let lastPressAt = 0;
-function pressOnce(fn: () => void) {
-  const now = Date.now();
-  if (now - lastPressAt < PRESS_LOCK_MS) return;
-  lastPressAt = now;
-  fn();
-}
-function onPressDown(fn: () => void) {
-  return (e: PointerEvent) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    pressOnce(fn);
-  };
-}
 
 const titleInput = ref<{ focus: () => void } | null>(null);
 const v1pInput = ref<{ focus: () => void } | null>(null);
@@ -115,12 +106,33 @@ function clearForm(): void {
   clearFieldErrors();
 }
 
+const listEl = ref<HTMLElement>();
+const rootEl = ref<HTMLElement>();
+let returnId: string | null = null;
+let returnScroll = 0;
+watch(view, (mode) => {
+  if (mode === 'edit') {
+    returnId = editId.value;
+    returnScroll = listEl.value?.scrollTop ?? 0;
+  }
+  void nextTick(() => {
+    if (mode !== view.value || !rootEl.value?.getClientRects().length) return;
+    if (mode === 'edit') return titleInput.value?.focus();
+    const list = listEl.value;
+    if (list) list.scrollTop = returnScroll;
+    const item = Array.from(list?.querySelectorAll<HTMLButtonElement>('.online-item') ?? [])
+      .find(button => button.dataset.id === returnId);
+    const target = item ?? rootEl.value.querySelector<HTMLButtonElement>('button:not(:disabled)');
+    target?.focus({ preventScroll: true });
+    item?.scrollIntoView({ block: 'nearest' });
+  });
+});
+
 function startNew(): void {
   editId.value = null;
   clearForm();
   view.value = "edit";
-  // 等表单渲染出来再聚焦标题，键盘用户可以直接输入
-  void nextTick(() => titleInput.value?.focus());
+
 }
 
 function startEdit(src: OnlineSource): void {
@@ -165,8 +177,8 @@ function isPrivateHost(hostname: string): boolean {
     if (a === 169 && b === 254) return true;
     return false;
   }
-  if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe8") || h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb")) return true;
-  return false;
+  // URL.hostname 已规范化 IPv6；要求完整首段和冒号，避免误判同前缀域名。
+  return /^(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(h);
 }
 
 function urlIssue(value: string): string {
@@ -231,12 +243,13 @@ function validateForSave(): boolean {
 
 async function saveForm(): Promise<void> {
   if (busy.value) return;
+  resetDelete();
   if (!validateForSave()) return;
   saving.value = true;
   formMsg.value = "正在保存…";
   formBad.value = false;
   try {
-    await save({
+    returnId = await save({
       id: editId.value,
       title: title.value.trim(),
       description: description.value,
@@ -260,10 +273,12 @@ async function deleteItem(): Promise<void> {
   if (!editId.value || busy.value) return;
   if (!confirmDelete.value) {
     confirmDelete.value = true;
-    formMsg.value = "再点一次「删除」确认；删除后无法恢复。";
+    deleteTimer = window.setTimeout(resetDelete, 5000);
+    formMsg.value = "请在 5 秒内再次点击确认删除，删除后无法恢复。";
     formBad.value = true;
     return;
   }
+  resetDelete();
   deleting.value = true;
   formMsg.value = "正在删除…";
   formBad.value = false;
@@ -307,11 +322,14 @@ onMounted(() => {
   if (loaded.value) void loadDir();
   else void refresh();
 });
-onUnmounted(() => clearTimeout(listTimer));
+onUnmounted(() => {
+  clearTimeout(listTimer);
+  clearTimeout(deleteTimer);
+});
 </script>
 
 <template>
-  <div class="online-materials">
+  <div ref="rootEl" class="online-materials">
     <!-- ============ 列表态 ============ -->
     <template v-if="view === 'list'">
       <el-card shadow="never" class="panel online-card">
@@ -341,14 +359,15 @@ onUnmounted(() => clearTimeout(listTimer));
               素材目录：<code>{{ dirLabel || "online/" }}</code>
             </p>
             <p v-if="listMsg || error" class="msg" :class="{ bad: listBad || !!error, ok: !listBad && !error && !!listMsg }">
-              {{ listMsg || error }}
+              {{ error && listMsg && !listBad ? `${listMsg}，但列表刷新失败，请手动刷新` : listMsg || error }}
             </p>
-            <div class="online-list">
+            <div ref="listEl" class="online-list">
               <button
                 v-for="s in sources"
                 :key="s.id"
                 type="button"
-                class="online-item"
+                class="online-item" :data-id="s.id"
+                :disabled="loading"
                 :title="`点击编辑 ${s.id}.toml`"
                 @click="startEdit(s)"
               >
@@ -379,7 +398,9 @@ onUnmounted(() => clearTimeout(listTimer));
             </div>
           </template>
 
+          <div v-else-if="loading" class="online-empty" role="status">正在读取在线素材…</div>
           <div v-else class="online-empty">
+            <p v-if="listMsg" role="status" class="msg" :class="{ bad: listBad, ok: !listBad }">{{ listMsg }}</p>
             <Icon :icon="error ? 'line-md:close-circle' : 'line-md:cloud-alt-download'" class="online-empty-ic" />
             <p class="online-empty-t">{{ error ? "读取在线素材失败" : "还没有在线素材" }}</p>
             <p class="online-empty-s">
@@ -402,8 +423,7 @@ onUnmounted(() => clearTimeout(listTimer));
           class="help-head"
           :aria-expanded="helpOpen"
           aria-controls="online-help-body"
-          @pointerdown="onPressDown(() => (helpOpen = !helpOpen))"
-          @click.prevent="pressOnce(() => (helpOpen = !helpOpen))"
+          @click="helpOpen = !helpOpen"
         >
           <Icon icon="line-md:list" class="help-ic" />
           <span class="help-title">使用说明</span>
@@ -426,7 +446,7 @@ onUnmounted(() => clearTimeout(listTimer));
     <el-card v-else shadow="never" class="panel form-card">
       <template #header>
         <div class="panel-head">
-          <el-button text class="back-btn" title="返回在线素材列表" @click="cancelEdit">
+          <el-button text class="back-btn" title="返回在线素材列表" :disabled="busy" @click="cancelEdit">
             <Icon icon="line-md:rotate-90" /><span>返回列表</span>
           </el-button>
           <span class="panel-title">
@@ -532,7 +552,7 @@ onUnmounted(() => clearTimeout(listTimer));
       </div>
 
       <div class="form-foot">
-        <p v-if="formMsg" class="msg" :class="{ bad: formBad }">{{ formMsg }}</p>
+        <p v-if="formMsg" role="status" class="msg" :class="{ bad: formBad }">{{ formMsg }}</p>
         <div class="foot-actions">
           <el-button
             v-if="editId"

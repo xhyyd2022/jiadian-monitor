@@ -164,6 +164,28 @@ pub fn frame_interval() -> Duration {
 /// 静止退避：连续这么多帧画面没动 → 抓屏降到 [`INTERVAL_IDLE`]（省 CPU）；
 /// 一旦检出变化**立刻**回到目标档位。指标本身每秒才刷新一次，静止时 10fps 也是浪费。
 const IDLE_AFTER: u32 = 3;
+
+fn shot_interval(still: u32) -> Duration {
+    if still >= IDLE_AFTER { INTERVAL_IDLE } else { frame_interval() }
+}
+
+// 只保留本会话上一张小截图；大图不占常驻缓存。写失败或 ACK 异常会清空 prev。
+#[derive(Default)]
+struct RepeatShot {
+    data: String,
+    black: bool,
+}
+
+impl RepeatShot {
+    fn remember(&mut self, data: String, black: bool) {
+        self.data = if data.capacity() <= 64 * 1024 { data } else { String::new() };
+        self.black = black;
+    }
+
+    fn matches(&self, data: &str, prev: &[u8], force: bool) -> bool {
+        !force && !prev.is_empty() && !self.data.is_empty() && self.data == data
+    }
+}
 /// 静止时的抓屏间隔（~3fps）。不宜再拉长：最坏情况是「值刚变」要多等这么久才被抓到。
 const INTERVAL_IDLE: Duration = Duration::from_millis(300);
 
@@ -580,6 +602,13 @@ function applyPeri(snap){
   }
 }
 function post(url,body){
+  return sendOnce(url,body).then(function(v){
+    if(v!==null)return v;
+    var a=altUrl(url);
+    return a?sendOnce(a,body):null;
+  });
+}
+function sendOnce(url,body){
   var controller=new AbortController();
   var timeout=setTimeout(function(){controller.abort();},4000);
   return fetch(url,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
@@ -588,7 +617,25 @@ function post(url,body){
     return r.json();
   }).catch(function(){return null;}).finally(function(){clearTimeout(timeout);});
 }
+// 回环地址另一种写法：`127.0.0.1` ↔ `[::1]`。
+//
+// 注入脚本里的 BASE 是**开始渲染那一刻**按当时的绑定情况拼好的，但接口有可能
+// 在那之后才恢复（端口被 Windows 保留段占用、用户点了「一键修复」就是这种），
+// 也可能最终只绑上了另一族回环。过去这种情况下脚本会一直打不通，
+// 用户必须「停止 → 再开始」重新注入一遍才有数据。失败后换一种写法重试即可自愈。
+function altUrl(u){
+  if(u.indexOf('127.0.0.1')>=0)return u.split('127.0.0.1').join('[::1]');
+  if(u.indexOf('[::1]')>=0)return u.split('[::1]').join('127.0.0.1');
+  return '';
+}
 function request(url){
+  return reqOnce(url).then(function(v){
+    if(v!==null)return v;
+    var a=altUrl(url);
+    return a?reqOnce(a):null;
+  });
+}
+function reqOnce(url){
   var controller=new AbortController();
   var timeout=setTimeout(function(){controller.abort();},4000);
   return fetch(url,{cache:'no-store',signal:controller.signal}).then(function(r){
@@ -1246,6 +1293,7 @@ async fn run_inner<F: FnMut(&[u8], u32, u32, u64)>(
     // 相比「一拿到就立刻发下一张」，这样抓屏次数 ≈ 下发次数，不再连续空转 PNG 编码（CPU 大头）。
     const SHOT_EST: Duration = Duration::from_millis(25); // 截图耗时估计（~25ms）
     let mut prev: Vec<u8> = Vec::new();
+    let mut repeat = RepeatShot::default();
     let mut sent = 0u64;
     let mut frames = 0u64;
     let mut still = 0u32; // 连续「画面没动」的帧数（静止退避用）
@@ -1330,6 +1378,16 @@ async fn run_inner<F: FnMut(&[u8], u32, u32, u64)>(
         if PAUSED.load(Ordering::SeqCst) {
             // 调整显示设置时暂停下发；抓屏仍按节奏走（不空转），resume 后自动继续
             next_send = now + frame_interval();
+        } else if now >= next_send && repeat.matches(&data, &prev, FORCE_FULL.load(Ordering::SeqCst))
+            && (!has_usb || io_gen.is_some_and(|g| with_link_if_gen(g, |_| Ok(())).is_ok()))
+        {
+            // 已确认基线上的完全相同截图。链路更换或强刷时仍走正常恢复路径。
+            still = still.saturating_add(1);
+            frames += 1;
+            st.frames += 1;
+            if repeat.black { st.black += 1; }
+            if has_usb { st.skip += 1; }
+            next_send = now + shot_interval(still);
         } else if now >= next_send {
             // 到点才解码下发（省掉超目标帧率的解码 + 差分 + USB）
             // base64 只解一次：原始 PNG 给预览（走 Channel 二进制），RGB565 给面板。
@@ -1370,9 +1428,10 @@ async fn run_inner<F: FnMut(&[u8], u32, u32, u64)>(
                 if changed {
                     still = 0;
                 } else {
-                    still += 1;
+                    still = still.saturating_add(1);
                 }
-                if looks_black(&rgb565) {
+                let black = looks_black(&rgb565);
+                if black {
                     st.black += 1;
                     if !black_warned {
                         black_warned = true;
@@ -1443,6 +1502,7 @@ async fn run_inner<F: FnMut(&[u8], u32, u32, u64)>(
                 } else {
                     prev = rgb565;
                 }
+                repeat.remember(data, black);
                 frames += 1;
                 st.frames += 1;
                 if frames == 1 {
@@ -1458,12 +1518,7 @@ async fn run_inner<F: FnMut(&[u8], u32, u32, u64)>(
                 }
             }
             // 静止退避：连续没动就降到 ~3fps；一有变化立刻回目标档位（只影响抓屏节奏）
-            next_send = now
-                + if still >= IDLE_AFTER {
-                    INTERVAL_IDLE
-                } else {
-                    frame_interval()
-                };
+            next_send = now + shot_interval(still);
         }
         // 请求下一张：提前 `SHOT_EST` 发，让抓屏与「等到 next_send」重叠；不空转。
         let shoot_at = next_send.checked_sub(SHOT_EST).unwrap_or(next_send);
@@ -1524,13 +1579,17 @@ fn shot_params() -> Value {
 /// 等指定 id 的 CDP 响应，返回截屏的 base64（其间的事件丢掉）。
 async fn wait_result(cdp: &mut render::Cdp, id: u64) -> Option<String> {
     loop {
-        let m = cdp.recv().await?;
+        let mut m = cdp.recv().await?;
         if m.get("id").and_then(|x| x.as_u64()) == Some(id) {
             if let Some(err) = m.get("error") {
                 crate::logging::warn(&format!("CDP 错误：{err}"));
                 return None;
             }
-            return Some(m["result"]["data"].as_str().unwrap_or("").to_string());
+            // 直接移出 JSON 字符串，避免每帧复制完整 base64。
+            return match m.pointer_mut("/result/data").map(serde_json::Value::take) {
+                Some(serde_json::Value::String(data)) => Some(data),
+                _ => None,
+            };
         }
     }
 }
@@ -2259,6 +2318,14 @@ impl Drop for UsbLink {
         }
     }
 }
+
+#[cfg(all(test, windows, feature = "webview-bench"))]
+#[path = "gpu_tests.rs"]
+mod gpu_tests;
+
+#[cfg(test)]
+#[path = "shot_tests.rs"]
+mod shot_tests;
 
 #[cfg(test)]
 mod tests {

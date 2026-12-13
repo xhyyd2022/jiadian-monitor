@@ -118,6 +118,29 @@ pub fn lhws_state_json() -> String {
     serde_json::to_string_pretty(&lhws_install::state()).unwrap_or_default()
 }
 
+/// CLI：打印本机数据接口的端口状态（`ready` / `reserved` / `unavailable`）。
+///
+/// 排查「面板没数据」时先跑这个：能直接看出是被系统保留段占了、还是被别的程序占了。
+/// 会真实试绑一次端口，但不启动服务、不常驻。
+pub fn api_status_json() -> String {
+    api::api_status_json()
+}
+
+/// CLI：修复「端口被 Windows 保留段占用」（**会弹一次 UAC**），返回修复后的状态 JSON。
+///
+/// 等价于界面上的「一键修复」：提权重启 WinNAT，并在空窗期抢回端口。
+pub fn api_repair_json() -> String {
+    match api::local_api_repair() {
+        Ok(st) => serde_json::to_string_pretty(&st).unwrap_or_default(),
+        Err(e) => serde_json::json!({ "status": "unavailable", "message": e }).to_string(),
+    }
+}
+
+/// CLI：提权侧的实际动作（`--api-repair` 通过 UAC 拉起，别手动调）。
+pub fn api_repair_helper() -> String {
+    api::repair_elevated_helper()
+}
+
 /// CLI：只下载 + 校验，不安装（不弹 UAC，用来验证下载链路）。
 pub fn lhws_fetch_only() -> Result<String, String> {
     lhws_install::fetch_only()
@@ -142,14 +165,39 @@ pub fn show_main_window() {
 }
 
 /// 优雅退出：先发退出帧并归还设备，再退出（编译脚本/外部调用用，避免被强杀留下租约）。
+///
+/// 为什么要有兜底：`AppHandle::exit` 只是往事件循环投一个退出请求，若主窗口已隐藏
+/// 到托盘、或离屏面板窗口仍存在，事件循环可能收不到 `ExitRequested`，进程会挂着不退
+/// （实测 `POST /app/quit` 返回 `quitting` 后 18 秒仍在跑）。所以这里在投递请求后
+/// 等一小会儿，仍未退出就自己 `exit(0)` —— 此时设备租约已在上面归还过，不会留残留。
 pub fn request_quit() {
-    if let Some(app) = app_handle() {
-        let app = app.clone();
-        std::thread::spawn(move || {
-            pipeline::release(2000);
-            app.exit(0);
-        });
-    }
+    let Some(app) = app_handle() else {
+        // 极端早期（setup 尚未跑完）：没有句柄可用，直接结束进程即可。
+        logging::warn("退出请求：尚未拿到应用句柄，直接结束进程");
+        std::process::exit(0);
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // 先让调用方把 `200 quitting` 收完再动手：这条命令是 HTTP 请求，
+        // 进程退得比应答还快的话，脚本会收到空响应、误判成失败。
+        std::thread::sleep(Duration::from_millis(150));
+        logging::info("退出请求：开始归还设备");
+        let released = pipeline::release(2000);
+        logging::info(&format!(
+            "退出请求：设备{}，请求应用退出",
+            if released { "已归还" } else { "未确认归还（继续退出）" }
+        ));
+        // 离屏面板窗口会让 Tauri 认为「还有窗口」，这里主动关掉，避免退出请求被吞。
+        if let Some(w) = app.get_webview_window("panel") {
+            let _ = w.close();
+            logging::info("退出请求：一并关闭离屏面板窗口");
+        }
+        app.exit(0);
+        // 兜底：给事件循环一点时间处理；若它没处理，就自己结束进程。
+        std::thread::sleep(Duration::from_millis(1500));
+        logging::warn("退出请求：事件循环未在 1.5 秒内退出，强制结束进程");
+        std::process::exit(0);
+    });
 }
 
 #[tauri::command]
@@ -629,21 +677,37 @@ fn online_open_dir() -> Result<(), String> {
     tauri_plugin_opener::open_path(p, None::<&str>).map_err(|e| e.to_string())
 }
 
-/// 外设（鼠标 / 键盘 / 耳机）的品牌、型号、电量。协议来自 exe 同级 `peripherals/` 下的 JSON。
+/// 只取内存中的外设快照。
 #[tauri::command]
 fn peripherals_state() -> serde_json::Value {
     peripherals::json()
 }
 
-/// 重新读盘并立刻轮询一轮（界面上「刷新」按钮用）。
+/// 本机数据接口自检（端口 8766 是否可用、为什么不可用）。只读内存，不碰网络。
 #[tauri::command]
-async fn peripherals_refresh() -> serde_json::Value {
-    let _ = tauri::async_runtime::spawn_blocking(|| {
-        peripherals::refresh();
-        let _ = peripherals::dump_text();
-    })
-    .await;
-    peripherals::json()
+fn local_api_status() -> api::LocalApiState {
+    api::local_api_state()
+}
+
+/// 修复端口被 Windows 保留段占用：提权重启 WinNAT 后重新检测。
+///
+/// 走阻塞线程：提权要等 UAC 确认 + 服务重启，不能卡住界面主线程。
+#[tauri::command]
+async fn local_api_repair() -> Result<api::LocalApiState, String> {
+    tauri::async_runtime::spawn_blocking(api::local_api_repair)
+        .await
+        .map_err(|e| format!("修复任务异常结束：{e}"))?
+}
+
+/// 首次展示前只确认在场，不等待任何设备回包。
+#[tauri::command]
+async fn peripherals_discover() -> Result<peripherals::Snapshot, String> {
+    peripherals::discover(false).await
+}
+
+#[tauri::command]
+async fn peripherals_refresh() -> Result<peripherals::Snapshot, String> {
+    peripherals::discover(true).await
 }
 
 /// 改一只外设的显示名（写进 settings.ini，返回改名后的快照）。
@@ -942,7 +1006,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let _ = APP.set(app.handle().clone());
+            match APP.set(app.handle().clone()) {
+                Ok(()) => logging::info("setup：应用句柄已登记"),
+                Err(_) => logging::warn("setup：应用句柄登记失败（已有旧值）"),
+            }
             // 设置已从 `settings.ini` 读进内存（logging 初始化时触发的）：把运行时档位对齐一次。
             // 单位换算在 `settings::load()` 里已灌好，这里只补帧率档位。
             pipeline::set_high_fps(settings::current().high_fps);
@@ -1024,10 +1091,13 @@ pub fn run() {
             online_dir,
             online_open_dir,
             peripherals_state,
+            peripherals_discover,
             peripherals_refresh,
             peripherals_rename,
             peripherals_dir,
             peripherals_open_dir,
+            local_api_status,
+            local_api_repair,
             hide_to_tray
         ])
         .build(tauri::generate_context!())

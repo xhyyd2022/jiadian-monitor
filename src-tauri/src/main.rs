@@ -73,6 +73,24 @@ fn main() {
         println!("{}", jiadian_monitor_lib::lhws_state_json());
         return;
     }
+    // 本机数据接口端口诊断：ready / reserved（被 Windows 保留段占了）/ unavailable。
+    if args.iter().any(|a| a == "--api-status") {
+        emit_cli("api-status.json", &jiadian_monitor_lib::api_status_json());
+        return;
+    }
+    // 修复端口被保留段占用（会弹 UAC）。诊断/排障用，等价于界面上的「一键修复」。
+    if args.iter().any(|a| a == "--api-repair") {
+        jiadian_monitor_lib::start_api();
+        // 等绑定线程跑完第一轮，把失败原因记下来，修复逻辑才知道是「保留段」。
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        emit_cli("api-repair.json", &jiadian_monitor_lib::api_repair_json());
+        return;
+    }
+    // 提权侧的实际动作（由 --api-repair 通过 UAC 拉起，不要手动调用）。
+    if args.iter().any(|a| a == "--api-repair-helper") {
+        emit_cli("api-repair-helper.txt", &jiadian_monitor_lib::api_repair_helper());
+        return;
+    }
     // 外设协议库诊断：列 HID 端点 / 跑一轮识别 / 回放所有 sample。
     if args.iter().any(|a| a == "--peripherals-hid") {
         emit_cli("peripherals-hid.txt", &jiadian_monitor_lib::dump_peripherals_hid());

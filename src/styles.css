@@ -437,15 +437,18 @@ html.theme-switching *::after {
   backdrop-filter: blur(14px);
 }
 .side-nav {
+  --nav-height: 50px;
+  --nav-gap: 4px;
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--nav-gap);
   width: 100%;
 }
 .side-btn {
   position: relative;
   width: 100%;
-  height: 50px;
+  height: var(--nav-height, 50px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -470,17 +473,26 @@ html.theme-switching *::after {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: color-mix(in srgb, var(--accent) 72%, var(--fg));
 }
-.side-btn .side-ind {
+.side-nav .side-ind {
   position: absolute;
+  pointer-events: none;
   left: -4px;
-  top: 15px;
+  top: calc((var(--nav-height) - 20px) / 2);
   width: 3px;
   height: 20px;
   border-radius: 0 3px 3px 0;
-  background: transparent;
-}
-.side-btn.on .side-ind {
   background: var(--accent);
+  transform: translateY(calc(var(--nav-index) * (var(--nav-height) + var(--nav-gap))));
+  transition: transform 180ms cubic-bezier(.2,.7,.2,1);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .side-btn svg { transition: transform 140ms ease-out; }
+  .side-btn:hover svg { transform: translateY(-1px); }
+  .side-btn:active svg { transform: scale(.92); }
+  .workspace .el-button:not(:disabled, .is-disabled, .is-loading):active {
+    translate: 0 1px;
+    transition-duration: 65ms;
+  }
 }
 .side-theme {
   margin-top: auto;
