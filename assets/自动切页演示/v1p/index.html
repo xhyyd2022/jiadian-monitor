@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<!--
+  AUTO · 自动切页演示（320×170，V1PRO）
+  数据：GET /activity 每秒读取；FPS 走独立扩展 POST /fps。
+  切页规则由本素材自己决定：全屏或名单前台 → 游戏页；仅后台运行 → 后台页；否则桌面页。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AUTO · 自动切页演示</title>
+<style>
+  html, body {
+    margin: 0; padding: 0;
+    width: 320px; height: 170px;
+    overflow: hidden;
+    background: #0b1220;
+    font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+    display: block;
+  }
+  #stage { position: absolute; left: 0; top: 0; width: 320px; height: 170px; overflow: hidden; }
+  #img, #render, #text { position: absolute; left: 0; top: 0; width: 320px; height: 170px; }
+  #img { z-index: 1; } #render { z-index: 2; } #text { z-index: 3; }
+
+  #img {
+    background:
+      radial-gradient(circle at 90% 0%, rgba(58,160,255,.20) 0%, transparent 46%),
+      radial-gradient(circle at 0% 100%, rgba(102,224,194,.12) 0%, transparent 40%),
+      linear-gradient(160deg, #0c1424 0%, #0a101c 100%);
+  }
+
+  .topbar { position: absolute; left: 0; top: 0; width: 320px; height: 26px;
+            background: rgba(9,15,26,.92); border-bottom: 1px solid #22304a; }
+  .brand { position: absolute; left: 12px; top: 7px; font-size: 11px; font-weight: 700;
+           color: #dce7f8; letter-spacing: .6px; }
+  .chip { position: absolute; right: 12px; top: 5px; height: 16px; line-height: 16px;
+          padding: 0 6px; border-radius: 8px; font-size: 11px; font-weight: 500;
+          color: #9fb0c9; background: #1a2436; border: 1px solid #2a3a55; white-space: nowrap; }
+  .chip.game { color: #66e0c2; border-color: rgba(102,224,194,.55);
+               background: rgba(102,224,194,.10); }
+  .chip.bg { color: #f5c451; border-color: rgba(245,196,81,.50);
+             background: rgba(245,196,81,.08); }
+  .chip.off { color: #93a4bd; }
+
+  /* 未显示的页直接 display:none：既不占包围盒，也不会让自动校验误判重叠。 */
+  .page { position: absolute; left: 0; top: 26px; width: 320px; height: 144px;
+          display: none; }
+  .page.on { display: block; animation: fadein .18s ease both; }
+  @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+
+  .card { position: absolute; top: 6px; height: 62px; border-radius: 8px;
+          background: linear-gradient(180deg, #151f31 0%, #111a29 100%);
+          border: 1px solid #24324a; }
+  .c1 { left: 12px; width: 96px; }
+  .c2 { left: 112px; width: 96px; }
+  .c3 { left: 212px; width: 96px; }
+  .lb { position: absolute; left: 10px; top: 7px; font-size: 11px; color: #9fb0c9; }
+  .v  { position: absolute; right: 10px; top: 21px; font-size: 22px; font-weight: 700;
+        color: #eef4ff; line-height: 1; font-variant-numeric: tabular-nums; }
+  .bar { position: absolute; left: 10px; top: 52px; height: 4px; width: 0;
+         border-radius: 2px; background: linear-gradient(90deg, #3aa0ff, #66e0c2); }
+
+  .mini { position: absolute; top: 74px; height: 54px; border-radius: 8px;
+          background: rgba(20,30,47,.72); border: 1px solid #1f2c42; }
+  .m1 { left: 12px; width: 96px; }
+  .m2 { left: 112px; width: 96px; }
+  .m3 { left: 212px; width: 96px; }
+  .mlb { position: absolute; left: 10px; top: 7px; font-size: 11px; color: #93a4bd; }
+  .mv  { position: absolute; right: 10px; top: 22px; font-size: 18px; font-weight: 700;
+         color: #e6eefb; line-height: 1; font-variant-numeric: tabular-nums; }
+  .ms  { position: absolute; left: 10px; top: 24px; font-size: 12px; font-weight: 600;
+         color: #cfe0f5; }
+  .mn  { position: absolute; left: 10px; top: 42px; width: 76px; font-size: 11px;
+         color: #93a4bd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .fps-panel { position: absolute; left: 12px; top: 6px; width: 196px; height: 88px;
+               border-radius: 8px; background: linear-gradient(180deg, #12202c, #0f1826);
+               border: 1px solid #24405a; }
+  .fps-lb { position: absolute; left: 10px; top: 8px; font-size: 11px; color: #9fb0c9; }
+  .fps-v { position: absolute; right: 10px; top: 16px; font-size: 44px; font-weight: 700;
+           color: #66e0c2; line-height: 1; font-variant-numeric: tabular-nums; }
+  .fps-u { position: absolute; left: 10px; top: 46px; font-size: 11px; color: #9fb0c9;
+           letter-spacing: 1px; }
+  .fps-sub { position: absolute; left: 10px; top: 66px; font-size: 11px; color: #9fb0c9;
+             white-space: nowrap; }
+  .side { position: absolute; left: 216px; width: 92px; height: 42px; border-radius: 8px;
+          background: rgba(20,30,47,.72); border: 1px solid #1f2c42; }
+  .s1 { top: 6px; } .s2 { top: 52px; }
+  .slb { position: absolute; left: 8px; top: 6px; font-size: 11px; color: #93a4bd; }
+  .sv  { position: absolute; right: 8px; top: 20px; font-size: 17px; font-weight: 700;
+         color: #e6eefb; line-height: 1; font-variant-numeric: tabular-nums; }
+  .sm { position: absolute; left: 8px; top: 20px; width: 78px; font-size: 11px;
+        color: #cfe0f5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .chart { position: absolute; left: 12px; top: 100px; width: 296px; height: 24px;
+           display: flex; align-items: flex-end; gap: 5px; }
+  .chart i { display: block; width: 7px; height: 2px; border-radius: 1px;
+             background: linear-gradient(180deg, #66e0c2, #2f7f9e); }
+  .fps-hint { position: absolute; left: 12px; top: 128px; width: 296px; font-size: 11px;
+              color: #93a4bd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .bg-panel { position: absolute; left: 12px; top: 18px; width: 296px; height: 104px;
+              border-radius: 10px; background: rgba(19,28,44,.82); border: 1px solid #24324a; }
+  .bg-accent { position: absolute; left: 0; top: 18px; width: 3px; height: 40px;
+               border-radius: 0 2px 2px 0; background: #f5c451; }
+  .bg-title { position: absolute; left: 22px; top: 24px; font-size: 16px; font-weight: 700;
+              color: #eef4ff; }
+  .bg-names { position: absolute; left: 22px; top: 50px; width: 260px; font-size: 12px;
+              color: #cfe0f5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bg-hint { position: absolute; left: 22px; top: 74px; width: 260px; font-size: 11px;
+             color: #9fb0c9; line-height: 1.6; }
+
+  .warn { color: #f5c451 !important; }
+  .danger { color: #ff7b72 !important; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="img"></div>
+
+  <div id="render">
+    <div class="topbar"></div>
+    <div class="page on" id="page-desk">
+      <div class="card c1">
+        <span class="lb">CPU</span>
+        <span class="v" data-slot="cpu_load" data-fmt="0" data-suffix="%" data-warn="75" data-danger="90">{{cpu_load}}</span>
+        <div class="bar" data-slot="cpu_bar" data-kind="bar" data-from="cpu_load" data-max="100"
+             data-box="22,84,76,4" style="left:10px;top:52px;width:0;"></div>
+      </div>
+      <div class="card c2">
+        <span class="lb">内存</span>
+        <span class="v" data-slot="mem_pct" data-fmt="0" data-suffix="%" data-warn="80" data-danger="92">{{mem_pct}}</span>
+        <div class="bar" data-slot="mem_bar" data-kind="bar" data-from="mem_pct" data-max="100"
+             data-box="122,84,76,4" style="left:10px;top:52px;width:0;"></div>
+      </div>
+      <div class="card c3">
+        <span class="lb">GPU</span>
+        <span class="v" data-slot="gpu1_temp" data-fmt="0" data-suffix="℃" data-warn="70" data-danger="85">{{gpu1_temp}}</span>
+      </div>
+
+      <div class="mini m1">
+        <span class="mlb">网络下行</span>
+        <span class="mv" data-slot="net1_down" data-fmt="0" data-suffix=" KB/s">{{net1_down}}</span>
+      </div>
+      <div class="mini m2">
+        <span class="mlb">运行时长</span>
+        <span class="mv" data-slot="sys_uptime" data-fmt="1" data-unit="h" data-suffix=" h">{{sys_uptime}}</span>
+      </div>
+      <div class="mini m3">
+        <span class="mlb">检测状态</span>
+        <span class="ms" id="deskState">检测中</span>
+        <span class="mn" id="deskLists">—</span>
+      </div>
+    </div>
+
+    <div class="page" id="page-game">
+      <div class="fps-panel">
+        <span class="fps-lb">显示帧率</span>
+        <span class="fps-v" id="fpsBig">—</span>
+        <span class="fps-u">FPS</span>
+        <span class="fps-sub" id="fpsSub">呈现 — · 帧时间 — ms</span>
+      </div>
+      <div class="side s1">
+        <span class="slb">呈现帧率</span>
+        <span class="sv" id="fpsPresented">—</span>
+      </div>
+      <div class="side s2">
+        <span class="slb">呈现模式</span>
+        <span class="sm" id="modeText">—</span>
+      </div>
+      <div class="chart" id="chart">
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+      </div>
+      <span class="fps-hint" id="fpsHint">等待 FPS 扩展数据…</span>
+    </div>
+
+    <div class="page" id="page-bg">
+      <div class="bg-panel">
+        <div class="bg-accent"></div>
+        <span class="bg-title">程序在后台运行</span>
+        <span class="bg-names" id="bgNames">—</span>
+        <span class="bg-hint">回到前台后自动切换到游戏页；<br>名单内程序全部退出后回到桌面页。</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="text">
+    <span class="brand">AUTO SWITCH · 演示</span>
+    <span class="chip" id="chip">检测中</span>
+  </div>
+</div>
+
+<script>
+(function () {
+  var API = "http://127.0.0.1:8766";
+  var $ = function (id) { return document.getElementById(id); };
+  function setText(id, value) {
+    var el = $(id);
+    if (!el || el.textContent === value) return;
+    el.textContent = value;
+  }
+
+  /* ---- 普通指标：__setSlot 由上位机注入调用；这里只实现契约 ---- */
+  function tx(el, raw) {
+    var v = parseFloat(raw);
+    if (isNaN(v)) return String(raw);
+    var d = el.getAttribute("data-fmt");
+    var s = d === null ? String(raw) : v.toFixed(parseInt(d, 10));
+    if (el.getAttribute("data-group") === "1") s = s.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return s + (el.getAttribute("data-suffix") || "");
+  }
+  function thresholds(el) {
+    var w = el.getAttribute("data-warn"), g = el.getAttribute("data-danger");
+    if (w === null && g === null && el.getAttribute("data-from")) {
+      var src = document.querySelector('[data-slot="' + el.getAttribute("data-from") + '"]');
+      if (src) { w = src.getAttribute("data-warn"); g = src.getAttribute("data-danger"); }
+    }
+    return [w === null ? null : parseFloat(w), g === null ? null : parseFloat(g)];
+  }
+  function tint(el, raw) {
+    var v = parseFloat(raw), t = thresholds(el);
+    el.classList.toggle("warn", t[0] !== null && v >= t[0] && !(t[1] !== null && v >= t[1]));
+    el.classList.toggle("danger", t[1] !== null && v >= t[1]);
+  }
+  function drawBar(el, raw) {
+    var v = parseFloat(raw), max = parseFloat(el.getAttribute("data-max") || "100");
+    var box = (el.getAttribute("data-box") || "0,0,100,4").split(",");
+    el.style.width = Math.round(Math.max(0, Math.min(1, (isNaN(v) ? 0 : v) / max)) * parseFloat(box[2])) + "px";
+    tint(el, raw);
+  }
+  window.__setSlot = function (name, value) {
+    var hits = document.querySelectorAll('[data-slot="' + name + '"]');
+    for (var i = 0; i < hits.length; i++) {
+      if (hits[i].getAttribute("data-kind") === "bar") { drawBar(hits[i], value); continue; }
+      hits[i].textContent = tx(hits[i], value);
+      tint(hits[i], value);
+    }
+    var bars = document.querySelectorAll('[data-kind="bar"][data-from="' + name + '"]');
+    for (var j = 0; j < bars.length; j++) drawBar(bars[j], value);
+    return true;
+  };
+  window.__setSlot("cpu_load", "42");
+  window.__setSlot("mem_pct", "61");
+  window.__setSlot("gpu1_temp", "58");
+  window.__setSlot("net1_down", "128");
+  window.__setSlot("sys_uptime", "36.5");
+  new URLSearchParams(location.search).forEach(function (v, k) { window.__setSlot(k, v); });
+
+  /* ---- FPS：独立扩展，只有申请过才会回调；未开启时保持 — ---- */
+  var fpsSeen = false;
+  var hist = [];
+  function num(v) {
+    var n = typeof v === "number" ? v : parseFloat(v);
+    return isFinite(n) ? n : null;
+  }
+  function bars() {
+    var nodes = document.querySelectorAll("#chart i");
+    for (var i = 0; i < nodes.length; i++) {
+      var v = hist[hist.length - nodes.length + i];
+      var h = v === undefined ? 2 : Math.max(2, Math.min(24, Math.round(v / 120 * 24)));
+      nodes[i].style.height = h + "px";
+    }
+  }
+  window.__setFps = function (d) {
+    fpsSeen = true;
+    var shown = num(d && d.displayedFps);
+    var pres = num(d && d.presentedFps);
+    var frame = num(d && d.MsBetweenPresents);
+    var mode = d && typeof d.PresentMode === "string" && d.PresentMode ? d.PresentMode : "";
+    var value = shown !== null ? shown : pres;
+    setText("fpsBig", value === null ? "—" : String(Math.round(value)));
+    setText("fpsPresented", pres === null ? "—" : pres.toFixed(0));
+    setText("fpsSub", "呈现 " + (pres === null ? "—" : pres.toFixed(1)) + " · 帧时间 " + (frame === null ? "—" : frame.toFixed(1)) + " ms");
+    setText("modeText", mode || "—");
+    if (value !== null) {
+      hist.push(value);
+      if (hist.length > 24) hist.shift();
+    }
+    bars();
+    setText("fpsHint", value === null
+      ? "暂无帧数据：前台程序未产生新画面"
+      : "每秒刷新 · displayedFps / presentedFps / 帧时间");
+  };
+  bars();
+  setTimeout(function () {
+    if (!fpsSeen) setText("fpsHint", "未申请到 FPS：扩展未开启或未下载采集器");
+  }, 4000);
+
+  /* ---- 程序检测：读 /activity，按状态决定显示哪一页 ---- */
+  var current = "desk";
+  var candidate = "desk";
+  var streak = 0;
+  var chipLabel = "检测中";
+  var chipTone = "off";
+
+  function chip(text, tone) {
+    chipLabel = text;
+    chipTone = tone || "off";
+    var el = $("chip");
+    el.textContent = chipLabel;
+    el.className = "chip " + chipTone;
+  }
+
+  function show(page) {
+    current = page;
+    var pages = document.querySelectorAll(".page");
+    for (var i = 0; i < pages.length; i++) {
+      pages[i].classList.toggle("on", pages[i].id === "page-" + page);
+    }
+  }
+
+  function decide(a) {
+    if (!a) return null;
+    var lists = a.lists || {};
+    var values = Object.keys(lists).map(function (k) { return lists[k]; });
+    var foreground = values.filter(function (v) { return v && v.foreground === true; });
+    var running = values.filter(function (v) { return v && v.running === true; });
+    var names = foreground.map(function (v) { return v.name; }).filter(Boolean);
+    var runningNames = running.map(function (v) { return v.name; }).filter(Boolean);
+    if (!a.enabled && !a.fullscreenEnabled) {
+      return { page: "desk", label: "检测未开启", tone: "off", names: [] };
+    }
+    if (a.enabled && a.processes === false) return null;
+    if (a.isFullscreen === true) {
+      return { page: "game", label: "全屏 · 游戏", tone: "game",
+               names: names.length ? names : runningNames };
+    }
+    if (foreground.length) {
+      return { page: "game", label: "前台程序", tone: "game", names: names };
+    }
+    if (running.length) {
+      return { page: "bg", label: "后台运行", tone: "bg", names: runningNames };
+    }
+    return { page: "desk", label: "桌面", tone: "off", names: [] };
+  }
+
+  function apply(a) {
+    var state = decide(a);
+    if (!state) {
+      chip("检测不可用", "off");
+      setText("deskState", "检测不可用");
+      return;
+    }
+    var label = state.names && state.names.length ? state.names.join("、") : "未命中名单";
+    setText("deskState", state.label);
+    setText("deskLists", state.page === "desk" ? "未命中名单" : label);
+    setText("bgNames", label);
+    // 进入游戏页要快（全屏切换要跟手）；离开游戏页多等一轮，躲开 Alt+Tab 抖动。
+    if (state.page === current) {
+      candidate = current;
+      streak = 0;
+    } else if (state.page !== candidate) {
+      candidate = state.page;
+      streak = 1;
+    } else {
+      streak += 1;
+    }
+    if (state.page !== current && streak >= (state.page === "game" ? 1 : 2)) {
+      show(state.page);
+    }
+    chip(state.label, state.tone);
+  }
+
+  var busy = false;
+  function poll() {
+    if (busy) return;
+    busy = true;
+    var ctl = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctl) ctl.abort(); }, 900);
+    fetch(API + "/activity", { cache: "no-store", signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+      .then(function (a) { clearTimeout(timer); apply(a); })
+      .catch(function () { clearTimeout(timer); chip("接口不可用", "off"); })
+      .then(function () { busy = false; setTimeout(poll, 1000); });
+  }
+  poll();
+})();
+</script>
+
+<script type="application/json" id="fps-request">
+{"fields":["displayedFps","presentedFps","MsBetweenPresents","PresentMode"]}
+</script>
+<script type="application/json" id="material-manifest">
+{
+  "schema": "rgb565-panel-material/1",
+  "name": "index",
+  "size": [
+    320,
+    170
+  ],
+  "background": "css",
+  "slots": [
+    {
+      "name": "cpu_load",
+      "kind": "text",
+      "warn": 75,
+      "danger": 90,
+      "fmt": 0,
+      "unit": "%"
+    },
+    {
+      "name": "cpu_bar",
+      "kind": "bar",
+      "from": "cpu_load",
+      "max": 100
+    },
+    {
+      "name": "mem_pct",
+      "kind": "text",
+      "warn": 80,
+      "danger": 92,
+      "fmt": 0,
+      "unit": "%"
+    },
+    {
+      "name": "mem_bar",
+      "kind": "bar",
+      "from": "mem_pct",
+      "max": 100
+    },
+    {
+      "name": "gpu1_temp",
+      "kind": "text",
+      "warn": 70,
+      "danger": 85,
+      "fmt": 0,
+      "unit": "℃"
+    },
+    {
+      "name": "net1_down",
+      "kind": "text",
+      "fmt": 0,
+      "unit": "KB/s"
+    },
+    {
+      "name": "sys_uptime",
+      "kind": "text",
+      "fmt": 1,
+      "unit": "h"
+    }
+  ]
+}
+</script>
+</body>
+</html>

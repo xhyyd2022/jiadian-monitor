@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { Icon } from "@iconify/vue";
+import { hasExt, extTitle } from "../extFlags";
 import { ElButton, ElCard, ElForm, ElFormItem, ElInput, ElTag } from "element-plus";
 import { useOnline, usesAdvanced, type OnlineSource } from "../composables/useOnline";
 
@@ -374,12 +375,13 @@ onUnmounted(() => {
                 <span class="oi-body">
                   <span class="oi-title">
                     {{ s.title }}
-                    <span
-                      v-if="usesAdvanced(s.advanced)"
-                      class="adv-tri"
-                      title="警告标志：此素材使用进阶数据（原始传感器）"
-                      aria-label="警告标志：使用进阶数据"
-                    ></span>
+                    <Icon
+                      v-if="hasExt({ advanced: usesAdvanced(s.advanced) })"
+                      icon="line-md:alert"
+                      class="adv-flag"
+                      :title="extTitle({ advanced: usesAdvanced(s.advanced) })"
+                      aria-label="警告标志：使用扩展功能"
+                    />
                   </span>
                   <span class="oi-desc">{{ firstLine(s.description) }}</span>
                 </span>
@@ -988,16 +990,12 @@ code {
   font-size: 10.5px;
 }
 
-/* 进阶数据警告标志 */
-.adv-tri {
+/* 扩展功能警告标志：直接用内置 line-md:alert 图标 */
+.adv-flag {
   display: inline-block;
-  width: 0;
-  height: 0;
   margin-left: 5px;
-  border-left: 4px solid transparent;
-  border-right: 4px solid transparent;
-  border-bottom: 6px solid var(--warn);
-  vertical-align: 1px;
-  opacity: 0.85;
+  color: var(--warn);
+  font-size: 12px;
+  vertical-align: -2px;
 }
 </style>

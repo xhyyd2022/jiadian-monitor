@@ -7,6 +7,7 @@ import { ElMessage } from "element-plus";
 import { getVersion } from "@tauri-apps/api/app";
 import { useSettings } from "../composables/useSettings";
 import AppearanceCard from "./settings/AppearanceCard.vue";
+import ActivityCard from "./settings/ActivityCard.vue";
 import {
   prog,
   pct,
@@ -43,18 +44,21 @@ function guardDetail(e: MouseEvent): void {
   lastDetailAt = now;
 }
 
+function exportStamp(): string {
+  const d = new Date();
+  const p2 = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(
+    d.getMinutes(),
+  )}${p2(d.getSeconds())}`;
+}
+
 /// 导出全部快照：原始传感器 + 标准指标 + 外设电量，静态写入 .toml / .txt。
 const exporting = ref(false);
 async function exportSnapshot(): Promise<void> {
-  const d = new Date();
-  const p2 = (n: number) => String(n).padStart(2, "0");
-  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(
-    d.getMinutes(),
-  )}${p2(d.getSeconds())}`;
   try {
     const path = await save({
       title: "导出全部传感器快照",
-      defaultPath: `jiadian-snapshot-${stamp}.toml`,
+      defaultPath: `jiadian-snapshot-${exportStamp()}.toml`,
       filters: [
         { name: "TOML", extensions: ["toml"] },
         { name: "文本", extensions: ["txt"] },
@@ -80,6 +84,8 @@ const {
   logging,
   logLevel,
   highFps,
+  fpsEnabled,
+  fpsAdmin,
   hybridCompat,
   settingsError,
   settingsSaving,
@@ -251,6 +257,78 @@ const saveText = computed(() => {
 });
 
 
+// ---- FPS：只查询状态，不在切换开关或打开设置时下载、采样 ----
+interface FpsStatus {
+  status: string;
+  message: string;
+  installed: boolean;
+}
+const fpsState = ref<FpsStatus | null>(null);
+const fpsError = ref("");
+const fpsTask = ref<"check" | "install" | "choose" | "export" | null>(null);
+const fpsLocked = computed(() => !settingsReady.value || settingsSaving.value || !!fpsTask.value);
+
+async function refreshFps() {
+  if (fpsLocked.value || !fpsEnabled.value) return;
+  fpsTask.value = "check";
+  fpsError.value = "";
+  try {
+    fpsState.value = await invoke<FpsStatus>("fps_status");
+  } catch (e) {
+    fpsState.value = null;
+    fpsError.value = `FPS 状态检测失败：${e}`;
+  } finally {
+    fpsTask.value = null;
+  }
+}
+
+// 等设置保存完成再读状态，保存失败时按回滚后的开关处理。
+watch([cat, settingsReady, settingsSaving, fpsEnabled, fpsAdmin], () => {
+  if (!fpsEnabled.value) {
+    fpsState.value = null;
+    fpsError.value = "";
+  } else if (cat.value === "perf") {
+    void refreshFps();
+  }
+});
+
+async function installFps() {
+  if (fpsLocked.value || !fpsEnabled.value) return;
+  fpsTask.value = "install";
+  fpsError.value = "";
+  try {
+    const message = await invoke<string>("fps_install");
+    ElMessage.success(message || "PresentMon 下载与校验完成");
+  } catch (e) {
+    ElMessage.error(`PresentMon 下载或校验失败：${e}`);
+  } finally {
+    fpsTask.value = null;
+    await refreshFps();
+  }
+}
+
+async function exportFps() {
+  if (fpsLocked.value || !fpsEnabled.value || !fpsState.value?.installed) return;
+  fpsTask.value = "choose";
+  try {
+    const path = await save({
+      title: "导出 FPS 采样数据",
+      defaultPath: `jiadian-fps-${exportStamp()}.json`,
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    if (!path) return;
+    fpsTask.value = "export";
+    const r = await invoke<{ path: string; bytes: number }>("fps_export", { path });
+    ElMessage.success(`已导出 ${r.bytes} 字节：${r.path}`);
+  } catch (e) {
+    ElMessage.error(`FPS 导出失败：${e}`);
+  } finally {
+    const sampled = fpsTask.value === "export";
+    fpsTask.value = null;
+    if (sampled) await refreshFps();
+  }
+}
+
 // ---- 数据源：LibreHardwareService（第三方组件，MPL-2.0）----
 // 状态来自 useLhwsState 的单例：首页自检弹窗里点「一键安装 / 重新启动」后，
 // 这里的卡片会立刻跟着变，不用切页面手动重新检测。
@@ -282,15 +360,15 @@ function stateHint(s: LhwsState | null): string {
   if (!s) return "正在检测服务状态…";
   switch (s.status) {
     case "running":
-      return "服务运行正常，正在发布温度 / 功耗 / 风扇等指标。";
+      return "服务运行正常，正在提供温度、功耗与风扇等指标。";
     case "starting":
-      return "服务进程已启动，但还没发布数据（初始化通常 5~7 秒），稍等或重新检测。";
+      return "服务已启动，尚未输出数据；初始化通常需 5~7 秒，请稍候或重新检测。";
     case "stopped":
-      return "服务已安装，但进程没在运行 —— 需要时点「重新启动」拉起（会弹一次 UAC）。";
+      return "服务已安装但未运行。点「重新启动」可拉起，期间会请求一次管理员权限。";
     case "notInstalled":
-      return "未安装。装好后才有温度 / 功耗 / 风扇等指标（网络与磁盘容量不受影响）。";
+      return "尚未安装。安装后才能读取温度、功耗与风扇等指标；网络与磁盘容量不受影响。";
     default:
-      return "拿不到服务状态，可点「重新检测」再试。";
+      return "无法读取服务状态，请点「重新检测」重试。";
   }
 }
 
@@ -338,7 +416,7 @@ async function installLhws() {
 async function restartLhws() {
   lhwsBusy.value = true;
   lhwsMsgBad.value = false;
-  lhwsMsg.value = "正在重新启动服务（会弹一次 UAC，请确认）…";
+  lhwsMsg.value = "正在重新启动服务，请在系统提示中确认…";
   try {
     await restartLhwsState();
     lhwsMsg.value = "";
@@ -360,7 +438,7 @@ function askUninstall() {
 async function uninstallLhws() {
   lhwsBusy.value = true;
   lhwsMsgBad.value = false;
-  lhwsMsg.value = "正在卸载（会弹一次 UAC）…";
+  lhwsMsg.value = "正在卸载，请在系统提示中确认…";
   try {
     const result = await uninstallLhwsState();
     lhwsMsg.value = result.status === 'notInstalled' ? '已卸载' : '卸载命令已完成，请确认服务状态。';
@@ -455,8 +533,8 @@ onUnmounted(() => {
         <span class="se-note">
           {{
             settingsReady
-              ? "重试会重新提交刚才未能保存的修改。"
-              : "设置尚未读取，修改暂不会保存；请先重新读取。"
+              ? "重试将重新提交未保存的修改。"
+              : "设置尚未读取，修改暂不会保存。请先重新读取。"
           }}
         </span>
       </div>
@@ -504,7 +582,7 @@ onUnmounted(() => {
                 <span class="det-open">收起详情</span>
               </summary>
               <div class="row-detail-body">
-                <p>开启后程序启动即最小化到托盘，不弹主窗口；适合配合开机自启动后台接管设备。左键托盘图标恢复窗口，右键退出。下一次启动生效。</p>
+                <p>启动后仅保留托盘图标，适合配合开机自启动在后台运行。左键恢复窗口，右键退出；下次启动生效。</p>
               </div>
             </details>
           </div>
@@ -516,14 +594,14 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">关闭时收进系统托盘</div>
-            <p class="row-desc">关闭窗口时收进托盘继续运行，关掉则直接退出。</p>
+            <p class="row-desc">关闭主窗口时收进托盘并继续运行；关闭此项则直接退出。</p>
             <details class="row-details">
               <summary @click="guardDetail">
                 <span class="det-closed">展开详情</span>
                 <span class="det-open">收起详情</span>
               </summary>
               <div class="row-detail-body">
-                <p>托盘图标：左键恢复窗口，右键退出。退出会先停止当前下发并释放设备会话。</p>
+                <p>左键托盘图标恢复窗口，右键退出；退出前会停止下发并释放设备。</p>
               </div>
             </details>
           </div>
@@ -544,13 +622,13 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">自动保存</div>
-            <p class="row-desc">修改后立即写入 exe 同级的 settings.ini（原子替换），无需手动保存。</p>
+            <p class="row-desc">修改后立即写入 exe 同级的 settings.ini，采用原子替换，无需手动保存。</p>
           </div>
         </div>
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">手工编辑与生效</div>
-            <p class="row-desc">settings.ini 可直接编辑，程序启动时读取；静默启动下次启动生效，其余即时生效。</p>
+            <p class="row-desc">settings.ini 可直接编辑，程序启动时读取。静默启动在下次启动生效，其余设置即时生效。</p>
           </div>
         </div>
       </el-card>
@@ -589,14 +667,14 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">高刷模式</div>
-            <p class="row-desc">开：面板与预览约 30fps；关：约 10fps，更省 CPU。指标数值本身每秒刷新一次。</p>
+            <p class="row-desc">开启后面板与预览约 30 fps；关闭后约 10 fps，以降低 CPU 占用。指标数值始终每秒刷新。</p>
             <details class="row-details">
               <summary @click="guardDetail">
                 <span class="det-closed">展开详情</span>
                 <span class="det-open">收起详情</span>
               </summary>
               <div class="row-detail-body">
-                <p>抓屏节奏与最终下发节奏保持一致，改完立即生效。高刷更适合动画类主题，普通模式对观感影响很小。</p>
+                <p>抓屏与下发节奏一致，修改后立即生效。高刷更适合动画类主题。</p>
               </div>
             </details>
           </div>
@@ -607,8 +685,8 @@ onUnmounted(() => {
 
         <div class="set-row">
           <div class="row-main">
-            <div class="row-title">CPU 占用率自算（PDH）</div>
-            <p class="row-desc">关：用数据源给的 CPU 总占用率；开：改由 PDH 自算，支持时输出 P / E 核分组。</p>
+            <div class="row-title">CPU 占用率自算</div>
+            <p class="row-desc">关闭时采用数据源提供的总占用率；开启后由 PDH 计算，并在支持的机型上输出 P 核 / E 核分组。</p>
             <details class="row-details">
               <summary @click="guardDetail">
                 <span class="det-closed">展开详情</span>
@@ -616,9 +694,7 @@ onUnmounted(() => {
               </summary>
               <div class="row-detail-body">
                 <p>
-                  关：使用 LibreHardwareService（LHS）的 CPU 总占用率，不输出 P/E 分组。
-                  开：改用 PDH 自算总占用率，并在支持的大小核机型上输出 P 核 / E 核分组。
-                  切换后须等待后台确认及新来源采样预热；未就绪或分组不可用时显示「—」，不沿用旧值或补成 0。
+                  关闭：使用数据源的总占用率，不输出 P/E 分组。开启：由 PDH 自算，并在大小核机型上输出分组。切换后需等待采样预热；未就绪或分组不可用时显示「—」，不沿用旧值。
                 </p>
               </div>
             </details>
@@ -631,6 +707,58 @@ onUnmounted(() => {
             />
           </div>
         </div>
+      </el-card>
+
+      <el-card class="set-card" shadow="never">
+        <template #header>
+          <div class="panel-head">
+            <span class="panel-title">
+              <Icon icon="line-md:gauge" /><span>FPS</span>
+            </span>
+            <span class="head-sub">可选扩展 · PresentMon</span>
+            <el-tag v-if="fpsEnabled && fpsState && !fpsTask" class="head-tag"
+              :type="fpsState.installed ? 'success' : 'info'" round size="small" effect="plain">
+              {{ fpsState.installed ? '已安装' : '未安装' }}
+            </el-tag>
+          </div>
+        </template>
+
+        <div class="set-row">
+          <div class="row-main">
+            <div class="row-title">允许按需采集 FPS</div>
+            <p class="row-desc">开启后点击「下载并校验」获取 PresentMon，无需安装服务。仅需全屏判断时不必开启。</p>
+            <p class="row-desc"><code>POST /fps</code> 按字段申请；<code>GET /fps/schema</code> 查看字段，<code>GET /fps/snapshot</code> 导出快照。</p>
+          </div>
+          <div class="row-ctl">
+            <el-switch v-model="fpsEnabled" aria-label="允许按需采集 FPS" :disabled="fpsLocked" />
+          </div>
+        </div>
+        <div class="set-row">
+          <div class="row-main">
+            <div class="row-title">始终以管理员身份运行 PresentMon</div>
+            <p class="row-desc">仅 PresentMon 请求管理员权限。该模式单次采集 15 秒后自动暂停，且不重复弹窗；持续监测请使用普通权限方案。</p>
+            <p class="row-desc">也可保持关闭，并将当前账户加入 Windows「Performance Log Users」组，注销后重新登录。</p>
+          </div>
+          <div class="row-ctl">
+            <el-switch v-model="fpsAdmin" aria-label="始终以管理员身份运行 PresentMon"
+              :disabled="fpsLocked || !fpsEnabled" />
+          </div>
+        </div>
+
+        <div class="set-actions">
+          <el-button size="small" :type="fpsState?.installed ? 'default' : 'primary'" :loading="fpsTask === 'install'"
+            :disabled="fpsLocked || !fpsEnabled" @click="installFps">下载并校验</el-button>
+          <el-button size="small" :loading="fpsTask === 'check'" :disabled="fpsLocked || !fpsEnabled"
+            @click="refreshFps">重新检测</el-button>
+          <el-button size="small" :loading="fpsTask === 'export'" :disabled="fpsLocked || !fpsEnabled || !fpsState?.installed"
+            @click="exportFps">导出 FPS JSON</el-button>
+        </div>
+        <p v-if="fpsEnabled" role="status" class="src-msg keep" :class="{ bad: !!fpsError }">
+          <template v-if="fpsTask === 'check'">正在检测 PresentMon 状态…</template>
+          <template v-else-if="fpsTask === 'install'">正在下载并校验 PresentMon…</template>
+          <template v-else-if="fpsTask === 'export'">正在等待采样并导出 JSON，期间可切换到其他页面。</template>
+          <template v-else>{{ fpsError || fpsState?.message || fpsState?.status }}</template>
+        </p>
       </el-card>
 
       <el-card class="set-card" shadow="never">
@@ -706,7 +834,7 @@ onUnmounted(() => {
         </div>
 
         <p v-if="!checkError && !checking && lhws?.installed" class="src-impact">
-          卸载会移除温度 / 功耗 / 风扇等指标（网络与磁盘容量不受影响）；执行前会先弹确认框，可取消。
+          卸载后将无法读取温度、功耗与风扇等指标；执行前会弹出确认框，可取消。
         </p>
 
         <!-- 状态消息常驻占位，避免反复出现/消失时卡片高度跳动 -->
@@ -718,12 +846,13 @@ onUnmounted(() => {
             <span class="det-open">收起安装与影响说明</span>
           </summary>
           <div class="row-detail-body">
-            <p>安装 / 重新启动 / 卸载都会弹一次 UAC；本程序不修改该组件的任何文件。</p>
-            <p>服务未运行时无法读取温度 / 功耗 / 风扇；网络速率与磁盘容量来自系统接口，不受影响。</p>
+            <p>安装、重启与卸载都会请求一次管理员权限；本程序不修改该组件文件。</p>
+            <p>服务未运行时无法读取温度、功耗与风扇；网络速率与磁盘容量来自系统接口，不受影响。</p>
           </div>
         </details>
       </el-card>
 
+      <ActivityCard />
     </section>
 
     <section v-show="cat === 'logs'" id="set-pane-logs" class="cat-pane"
@@ -741,13 +870,11 @@ onUnmounted(() => {
           <div class="row-main">
             <div class="row-title">导出全部快照</div>
             <p class="row-desc">
-              把 LHS 共享内存里的全部原始传感器写成一份静态文件；保存时可选
-              <code>.toml</code> 或 <code>.txt</code>，内容相同，含字段说明，便于交给 AI 或排查。
-              普通指标与外设电量仍走现有接口，不重复导出。
+              将全部原始传感器导出为静态文件，可选 <code>.toml</code> 或 <code>.txt</code>；内容相同，并含字段说明，便于排查。
+              普通指标与外设电量仍由现有接口提供。
             </p>
             <p class="row-desc">
-              也可以直接取本机 API：<code>GET http://127.0.0.1:8766/advanced</code>（全量 JSON）；
-              素材申请推送时用 <code>POST</code> 同一路径按 <code>advanced-request</code> 过滤。
+              也可读取本机 API：<code>GET http://127.0.0.1:8766/advanced</code> 返回全量 JSON；素材推送时以 <code>POST</code> 请求同一路径。
             </p>
           </div>
           <div class="row-ctl">
@@ -770,14 +897,14 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">输出运行日志</div>
-            <p class="row-desc">写入 exe 同级 log/jiadian.log，排查卡顿 / 接管失败 / 断联时用。</p>
+            <p class="row-desc">写入 exe 同级 log/jiadian.log，用于排查卡顿、接管失败与断连。</p>
             <details class="row-details">
               <summary @click="guardDetail">
                 <span class="det-closed">展开详情</span>
                 <span class="det-open">收起详情</span>
               </summary>
               <div class="row-detail-body">
-                <p>单文件上限 1 MB，超过轮转成 .log.1。关闭后不再写日志，可省掉这部分磁盘写入与内存开销。</p>
+                <p>单文件上限 1 MB，超出后轮转为 .log.1；关闭后停止写入。</p>
               </div>
             </details>
           </div>
@@ -790,7 +917,7 @@ onUnmounted(() => {
         <div v-if="logging" class="set-row">
           <div class="row-main">
             <div class="row-title">日志级别</div>
-            <p class="row-desc">记录哪些级别的日志；这是一个“门槛”，不是分类。</p>
+            <p class="row-desc">设置记录的最低级别：所选级别及更严重的日志都会写入。</p>
           </div>
           <div class="row-ctl">
             <el-select
@@ -821,7 +948,7 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">显示单位</div>
-            <p class="row-desc">全自动按素材 data-unit 显示；手动则四族统一用下面选定的单位。</p>
+            <p class="row-desc">自动：按素材的 data-unit 显示。手动：四类单位统一使用下方所选值。</p>
           </div>
           <div class="row-ctl">
             <el-select
@@ -902,7 +1029,7 @@ onUnmounted(() => {
           </div>
         </template>
 
-        <p class="cat-note">功耗固定 W；「跟随素材」= 沿用素材里写的该族单位。</p>
+        <p class="cat-note">功耗固定为 W；「跟随素材」表示沿用素材中该类单位。</p>
       </el-card>
     </section>
 
@@ -927,7 +1054,7 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">启用 DevTools</div>
-            <p class="row-desc">允许打开开发者工具，仅在排查界面问题时使用。</p>
+            <p class="row-desc">允许打开开发者工具，仅用于排查界面问题。</p>
           </div>
           <div class="row-ctl">
             <el-switch v-model="devtools" aria-label="启用 DevTools" />
@@ -937,7 +1064,7 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">打开主窗口 DevTools</div>
-            <p class="row-desc">需先启用 DevTools；关闭窗口后再次打开需重新点击。</p>
+            <p class="row-desc">需先启用 DevTools；窗口关闭后需重新打开。</p>
           </div>
           <div class="row-ctl">
             <el-button :disabled="!devtools" @click="openDevtools">打开</el-button>
@@ -975,7 +1102,7 @@ onUnmounted(() => {
             <span class="oss-toggle-text">{{ ossOpen ? "收起" : "展开" }}</span>
           </button>
           <p class="oss-note">
-            含 LibreHardwareService（MPL-2.0）与 Microsoft WebView2 Runtime（系统组件，非开源）；
+            含 LibreHardwareService（MPL-2.0）与 Microsoft WebView2 Runtime；
             完整传递依赖与许可证声明见程序目录下的 {{ NOTICES_FILE }}。
           </p>
           <div v-show="ossOpen" class="oss-body">
@@ -999,9 +1126,9 @@ onUnmounted(() => {
 
     <!-- 卸载确认：用 EP 弹窗替代原生 confirm()，写清影响范围与取消路径 -->
     <el-dialog v-model="uninstallOpen" title="卸载 LibreHardwareService" width="360px" align-center>
-      <p class="dlg-text">确定要卸载 LibreHardwareService 吗？</p>
-      <p class="dlg-text">卸载后温度 / 功耗 / 风扇等指标将不可用（网络、磁盘容量仍正常）。</p>
-      <p class="dlg-text">需要时可重新「一键安装」恢复；点「取消」不会做任何改动。</p>
+      <p class="dlg-text">确定卸载 LibreHardwareService？</p>
+      <p class="dlg-text">卸载后将无法读取温度、功耗与风扇等指标；网络与磁盘容量仍正常。</p>
+      <p class="dlg-text">需要时可重新「一键安装」恢复；点「取消」不做任何改动。</p>
       <template #footer>
         <el-button @click="uninstallOpen = false">取消</el-button>
         <el-button type="danger" @click="confirmUninstall">确定卸载</el-button>

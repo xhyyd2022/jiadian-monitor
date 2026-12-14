@@ -118,6 +118,17 @@ pub fn retry_usb_now() {
 }
 /// 暂停下发（调显示设置时用）：置位后管线跳过发送，`resume()` 后自动继续。
 static PAUSED: AtomicBool = AtomicBool::new(false);
+static FPS_ORIGIN: Mutex<Option<(u64, String)>> = Mutex::new(None);
+
+fn active_panel() -> Option<u64> {
+    let s = lifecycle().snapshot();
+    if s.phase == lifecycle::Phase::Running && !PAUSED.load(Ordering::SeqCst) { s.session_id } else { None }
+}
+pub fn fps_origin_active(origin: &str) -> bool {
+    let current = active_panel();
+    FPS_ORIGIN.lock().unwrap().as_ref().is_some_and(|(id,url)| Some(*id)==current && url==origin)
+}
+pub fn fps_panel_active(id: u64) -> bool { active_panel() == Some(id) }
 pub fn pause() {
     PAUSED.store(true, Ordering::SeqCst);
 }
@@ -319,6 +330,9 @@ pub fn start_prepared(
     // Arm the worker owner before spawn: even Builder::spawn failure drops the
     // closure/guard and retires the link before finishing this session.
     if !lifecycle().mark_running(session_id) { return Err("启动请求已取消".into()); }
+    *FPS_ORIGIN.lock().unwrap() = tauri::Url::parse(&url).ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+        .map(|u| (session_id, u.origin().ascii_serialization()));
 
     // 管线跑在**独立线程 + current_thread 运行时**里，不再占用 Tauri 的 async worker。
     // `with_link` 里的同步 USB 读写（含最长 3s 的管道超时）只阻塞这一条线程；
@@ -693,9 +707,14 @@ function advancedPush(){
   setTimeout(advancedPush,1000);
 }
 setTimeout(advancedPush,1000);
+var panelId=__PANEL__;
+/*__GROUPS__*/
 })();"#;
     // 基址取「实际在听的回环地址」（IPv4 或 IPv6），不写死 127.0.0.1。
-    JS.replace("__BASE__", &crate::api::base_url())
+    JS.replace("/*__GROUPS__*/", include_str!("fps_groups.js"))
+        .replace("__FPS_FIELDS__", &json!(crate::fps::schema().as_object().unwrap().keys().collect::<Vec<_>>()).to_string())
+        .replace("__PANEL__", &json!(lifecycle().snapshot().session_id).to_string())
+        .replace("__BASE__", &crate::api::base_url())
 }
 
 /// 等页面 `document.readyState === 'complete'`（最多 `ms` 毫秒）。

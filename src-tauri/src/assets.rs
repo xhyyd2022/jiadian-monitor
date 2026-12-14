@@ -24,6 +24,10 @@ pub struct Variant {
     pub height: Option<u32>,
     /// 页面内 `<script id="advanced-request">` 声明了有效的进阶数据范围。
     pub advanced: bool,
+    /// 页面内 `<script id="fps-request">` 声明了有效的 FPS 字段。
+    pub fps: bool,
+    /// 页面会读取 `/activity`（程序检测自动切页）。
+    pub activity: bool,
 }
 
 /// 一个主题：`name` 是文件夹名，`page` 是默认页面（供不关心尺寸的调用方使用），
@@ -33,8 +37,12 @@ pub struct Theme {
     pub name: String,
     pub page: String,
     pub variants: Vec<Variant>,
-    /// 任一变体使用进阶数据（首页主题下拉用它画三角标）。
+    /// 任一变体使用进阶数据（首页主题下拉用它画警告标志）。
     pub advanced: bool,
+    /// 任一变体申请 FPS 扩展。
+    pub fps: bool,
+    /// 任一变体读取程序检测状态。
+    pub activity: bool,
 }
 
 /// `assets/` 目录：exe 同级 → cwd。
@@ -175,16 +183,43 @@ fn dir_tag(sub: &str) -> Option<&'static str> {
     }
 }
 
+/// 取 `<script id="...">` 标签内的 JSON 文本。
+fn script_body<'a>(s: &'a str, id: &str) -> Option<&'a str> {
+    let needle = format!("id=\"{id}\"");
+    let i = s.find(&needle)?;
+    let start = s[i..].find('>').map(|x| i + x + 1)?;
+    let end = s[start..].find("</script>").map(|x| start + x)?;
+    Some(s[start..end].trim())
+}
+
 /// 页面是否声明了进阶数据：解析 `<script id="advanced-request">` 的 JSON，
 /// 规则与 `/advanced` 过滤共用 `AdvancedRequest::active()`，避免两套判断。
-fn uses_advanced(p: &Path) -> bool {
-    let Ok(s) = fs::read_to_string(p) else { return false };
-    let Some(i) = s.find("id=\"advanced-request\"") else { return false };
-    let Some(start) = s[i..].find('>').map(|x| i + x + 1) else { return false };
-    let Some(end) = s[start..].find("</script>").map(|x| start + x) else { return false };
-    serde_json::from_str::<crate::advanced::AdvancedRequest>(s[start..end].trim())
+fn uses_advanced(s: &str) -> bool {
+    script_body(s, "advanced-request")
+        .and_then(|b| serde_json::from_str::<crate::advanced::AdvancedRequest>(b).ok())
         .map(|r| r.active())
         .unwrap_or(false)
+}
+
+/// 是否申请 FPS 扩展：`fps-request` 未显式关闭且 fields 非空。
+fn uses_fps(s: &str) -> bool {
+    let Some(b) = script_body(s, "fps-request") else { return false };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(b) else { return false };
+    v.get("enabled").and_then(|e| e.as_bool()) != Some(false)
+        && v.get("fields")
+            .and_then(|f| f.as_array())
+            .is_some_and(|a| !a.is_empty())
+}
+
+/// 是否读取程序检测状态：页面需自行访问 `/activity`。
+fn uses_activity(s: &str) -> bool {
+    s.contains("/activity")
+}
+
+/// 三类可选扩展标记一次读完，避免重复读文件。
+fn ext_flags(p: &Path) -> (bool, bool, bool) {
+    let Ok(s) = fs::read_to_string(p) else { return (false, false, false) };
+    (uses_advanced(&s), uses_fps(&s), uses_activity(&s))
 }
 
 /// 扫一个主题目录，得到它的所有尺寸变体（子目录优先，主题根下的 html 作为兜底）。
@@ -216,12 +251,15 @@ fn scan_variants(name: &str, theme_dir: &Path) -> Vec<Variant> {
                 .unwrap_or((None, None)),
         };
         let tag = dt.unwrap_or_else(|| size_tag(w, h));
+        let (advanced, fps, activity) = ext_flags(&full);
         out.push(Variant {
             tag: tag.to_string(),
             page: format!("{name}/{sub}/{page}"),
             width: w,
             height: h,
-            advanced: uses_advanced(&full),
+            advanced,
+            fps,
+            activity,
         });
     }
 
@@ -231,12 +269,15 @@ fn scan_variants(name: &str, theme_dir: &Path) -> Vec<Variant> {
         let (w, h) = declared_size(&full)
             .map(|(a, b)| (Some(a), Some(b)))
             .unwrap_or((None, None));
+        let (advanced, fps, activity) = ext_flags(&full);
         out.push(Variant {
             tag: size_tag(w, h).to_string(),
             page: format!("{name}/{page}"),
             width: w,
             height: h,
-            advanced: uses_advanced(&full),
+            advanced,
+            fps,
+            activity,
         });
     }
 
@@ -259,7 +300,9 @@ fn make_theme(name: String, variants: Vec<Variant>) -> Theme {
         .map(|v| v.page.clone())
         .unwrap_or_default();
     let advanced = variants.iter().any(|v| v.advanced);
-    Theme { name, page, variants, advanced }
+    let fps = variants.iter().any(|v| v.fps);
+    let activity = variants.iter().any(|v| v.activity);
+    Theme { name, page, variants, advanced, fps, activity }
 }
 
 /// 文件是否已在 `assets/<主题名>/…` 里？是则返回主题名。

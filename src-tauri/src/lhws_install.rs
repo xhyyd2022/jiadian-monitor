@@ -373,15 +373,12 @@ pub fn progress() -> serde_json::Value {
 /// （只拿到 815 KB 就断了），重试多少次都是同一个截断结果。加速站做的是字节流
 /// 转发，断流概率低得多。**无论从哪下，最后都过同一个 sha256**，所以中转站即使
 /// 篡改内容也装不进去。
-fn mirrors() -> Vec<(&'static str, String)> {
+fn mirrors_for(url: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("GitHub 官方", DOWNLOAD_URL.to_string()),
-        ("gh-proxy.com", format!("https://gh-proxy.com/{DOWNLOAD_URL}")),
-        ("ghproxy.net", format!("https://ghproxy.net/{DOWNLOAD_URL}")),
-        (
-            "hk.gh-proxy.com",
-            format!("https://hk.gh-proxy.com/{DOWNLOAD_URL}"),
-        ),
+        ("GitHub 官方", url.to_string()),
+        ("gh-proxy.com", format!("https://gh-proxy.com/{url}")),
+        ("ghproxy.net", format!("https://ghproxy.net/{url}")),
+        ("hk.gh-proxy.com", format!("https://hk.gh-proxy.com/{url}")),
     ]
 }
 
@@ -444,7 +441,7 @@ fn human_rate(bps: f64) -> String {
 ///   * `SLOW_SECS` 秒平均速度低于 `MIN_SPEED` → 判过慢，kill 掉换源。
 /// 这样慢但在动的连接不会被无谓掐断，而卡死/极慢的连接一分钟内就能换源。
 /// curl 自己也带 `--speed-limit/--speed-time` 做同一件事，双保险。
-fn curl_download(url: &str, tmp: &Path, total: u64) -> Result<(), String> {
+fn curl_download(url: &str, tmp: &Path, total: u64, min_bytes: u64) -> Result<(), String> {
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -610,7 +607,7 @@ fn curl_download(url: &str, tmp: &Path, total: u64) -> Result<(), String> {
         ));
     }
     let n = std::fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
-    if n < 1_000_000 {
+    if n < min_bytes {
         return Err(format!("只拿到 {n} 字节，明显被拦截或断流"));
     }
     if total > 0 && n < total {
@@ -625,7 +622,7 @@ fn curl_download(url: &str, tmp: &Path, total: u64) -> Result<(), String> {
 /// 同样写进 `.part`、同样上报进度。这条路径没有旁路监控线程，所以给
 /// `timeout_recv_body` 设一个 3 分钟的总上限当保险丝 —— 正常网络 59.7 MB
 /// 一分钟内下得完，超过 3 分钟说明确实有问题，直接失败换源。
-fn ureq_download(url: &str, tmp: &Path) -> Result<(), String> {
+fn ureq_download(url: &str, tmp: &Path, min_bytes: u64) -> Result<(), String> {
     let agent = ureq::config::Config::builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
@@ -654,7 +651,7 @@ fn ureq_download(url: &str, tmp: &Path) -> Result<(), String> {
         prog_set(|p| p.got = got);
     }
     f.sync_all().map_err(|e| format!("落盘失败：{e}"))?;
-    if got < 1_000_000 {
+    if got < min_bytes {
         return Err(format!("只拿到 {got} 字节，明显被拦截或断流"));
     }
     Ok(())
@@ -687,11 +684,21 @@ fn probe_writable(dir: &Path) -> Result<(), String> {
 ///
 /// 这是"下载失败自动换中转站重试"的实现：卡死 / 过慢 / 报错 / 哈希不符，全都算
 /// 这个源失败，立刻换下一个；一轮跑完还没成功就再来一轮，最后把所有失败原因一起报出来。
-fn fetch_verified(dst: &Path) -> Result<(), String> {
+///
+/// 通用入口：LHS 与 PresentMon 共用同一条下载链路，只有地址 / 哈希 / 期望大小不同。
+/// `expected_size` 会同时作为"再小就是被拦截"的下限，因此 980 KB 的 PresentMon
+/// 不会被 LHS 的 1 MB 门槛误杀。
+pub fn fetch_pinned(
+    dst: &Path,
+    official_url: &str,
+    sha256: &str,
+    expected_size: Option<u64>,
+) -> Result<(), String> {
     if let Some(d) = dst.parent() {
         probe_writable(d)?;
     }
-    let list = mirrors();
+    let min_bytes = expected_size.unwrap_or(1_000_000);
+    let list = mirrors_for(official_url);
     let total_attempts = (list.len() * 2) as u32;
     let mut n = 0u32;
     let mut errs: Vec<String> = Vec::new();
@@ -722,12 +729,12 @@ fn fetch_verified(dst: &Path) -> Result<(), String> {
             crate::logging::info(&format!(
                 "下载尝试 {n}/{total_attempts}：{label} → {url}"
             ));
-            let dl = match curl_download(url, &tmp, total) {
+            let dl = match curl_download(url, &tmp, total, min_bytes) {
                 Ok(()) => Ok(()),
                 Err(e) if e.starts_with("调用 curl 失败") => {
                     // 系统没有 curl.exe（极老的 Win10）→ 用内置客户端兜底
                     crate::logging::warn(&format!("{label}：{e}，改用内置下载"));
-                    ureq_download(url, &tmp)
+                    ureq_download(url, &tmp, min_bytes)
                 }
                 Err(e) => Err(e),
             };
@@ -758,7 +765,7 @@ fn fetch_verified(dst: &Path) -> Result<(), String> {
                 p.message = format!("{label} 下载完成，正在校验 sha256…");
             });
             match sha256_file(&tmp) {
-                Ok(got) if got.eq_ignore_ascii_case(SHA256) => {
+                Ok(got) if got.eq_ignore_ascii_case(sha256) => {
                     std::fs::rename(&tmp, dst).map_err(|e| format!("改名失败：{e}"))?;
                     let size = std::fs::metadata(dst).map(|m| m.len()).unwrap_or(0);
                     crate::logging::info(&format!("{label} 下载完成并校验通过（{size} 字节）"));
@@ -796,6 +803,11 @@ fn fetch_verified(dst: &Path) -> Result<(), String> {
         "所有下载源都失败（共试了 {n} 次）：{}",
         errs.join("；")
     ))
+}
+
+/// LHS 的固定下载：官方 MSI + 固定 sha256。
+fn fetch_verified(dst: &Path) -> Result<(), String> {
+    fetch_pinned(dst, DOWNLOAD_URL, SHA256, None)
 }
 
 /// 只下载 + 校验，不安装（诊断用：`--lhws-fetch`）。

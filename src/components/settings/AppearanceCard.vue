@@ -247,7 +247,7 @@ const contrastWarn = computed(() => contrast.value < 4.5);
             size="small"
             class="seg"
           />
-          <span class="ap-note">深色、浅色各一套，切换即时生效。</span>
+          <span class="ap-note">深色与浅色各一套，切换即时生效。</span>
         </div>
       </div>
 
@@ -327,11 +327,11 @@ const contrastWarn = computed(() => contrast.value < 4.5);
               <el-button
                 size="small"
                 class="seed-reset"
-                title="恢复默认主题：配色、不透明度与背景图都回到默认"
+                title="恢复默认：配色、不透明度与背景图全部还原"
                 @click="resetAll"
               >恢复默认</el-button>
             </div>
-            <p class="ap-hint">选色即生成；要逐项调整请切到高级。</p>
+            <p class="ap-hint">选定颜色后自动生成配色；逐项调整请切换到「高级」。</p>
           </div>
         </div>
       </template>
@@ -347,7 +347,7 @@ const contrastWarn = computed(() => contrast.value < 4.5);
             <el-button size="small" class="reset-mode" @click="resetMode">
               恢复本模式
             </el-button>
-            <el-button size="small" title="深色、浅色都恢复默认，并回到标准模式" @click="resetColors">
+            <el-button size="small" title="深色与浅色均恢复默认，并回到标准模式" @click="resetColors">
               全部恢复
             </el-button>
           </div>
@@ -392,7 +392,7 @@ const contrastWarn = computed(() => contrast.value < 4.5);
         <div class="ap-content bg-content">
           <div class="bg-meta">
             <span class="bg-name" :title="imageName">{{ imageName }}</span>
-            <span class="bg-hint">PNG / JPG / WebP，≤ 8 MB，与 theme.toml 同目录</span>
+            <span class="bg-hint">支持 PNG / JPG / WebP，最大 8 MB，保存在 theme.toml 同目录。</span>
           </div>
           <div class="bg-actions">
             <el-button size="small" :loading="imageBusy" @click="pickBackground">
@@ -497,7 +497,7 @@ const contrastWarn = computed(() => contrast.value < 4.5);
             <span
               v-if="!editingName"
               class="theme-name"
-              title="双击修改主题名（只改 TOML 内的标题，不改文件夹）"
+              title="双击修改主题名"
               @dblclick="beginEditName"
             >
               {{ config.name || "自定义主题" }}
@@ -506,7 +506,7 @@ const contrastWarn = computed(() => contrast.value < 4.5);
               v-if="!editingName"
               type="button"
               class="name-edit"
-              title="修改主题名（只改 TOML 内的标题，不改文件夹）"
+              title="修改主题名"
               aria-label="修改主题名"
               @click="beginEditName"
             >
@@ -551,7 +551,7 @@ const contrastWarn = computed(() => contrast.value < 4.5);
             </div>
           </div>
         </div>
-        <p class="pack-foot">改 theme.toml 后重启生效；整个 Theme 文件夹可直接备份或分享。</p>
+        <p class="pack-foot">修改 theme.toml 后需重启生效；整个 Theme 文件夹可直接备份或分享。</p>
       </div>
     </template>
 
@@ -576,7 +576,7 @@ const contrastWarn = computed(() => contrast.value < 4.5);
               class="pv-input"
               size="small"
               placeholder="搜索主题…"
-              aria-label="搜索主题（样例输入框）"
+              aria-label="搜索主题样例"
               readonly
             />
           </div>

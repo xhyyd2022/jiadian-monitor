@@ -24,6 +24,9 @@ const logging = ref(true);
 const logLevel = ref<"info" | "warn" | "error">("info");
 /// 高刷模式：开 = 面板 / 预览 ~30fps；关 = 普通 ~10fps（省 CPU）。
 const highFps = ref(false);
+/// 按需采集帧率和 PresentMon 的管理员权限独立于面板高刷。
+const fpsEnabled = ref(false);
+const fpsAdmin = ref(false);
 /// CPU 占用率来源：关闭用 LHS，开启用 PDH 自算，并在可用时输出 P/E 分组。
 /// 自算预热或分组不可用时保持缺值，不用旧来源或 0 冒充。
 const hybridCompat = ref(false);
@@ -46,6 +49,8 @@ interface Settings {
   logging: boolean;
   logLevel: "info" | "warn" | "error";
   highFps: boolean;
+  fpsEnabled: boolean;
+  fpsAdmin: boolean;
   hybridCompat: boolean;
   theme: "dark" | "light";
   closeToTray: boolean;
@@ -58,7 +63,7 @@ interface Settings {
 }
 
 const settingRefs = {
-  theme, devtools, closeToTray, silentStart, logging, logLevel, highFps, hybridCompat,
+  theme, devtools, closeToTray, silentStart, logging, logLevel, highFps, fpsEnabled, fpsAdmin, hybridCompat,
   unitMode, unitCapacity, unitRate, unitTemp, unitDuration,
 };
 const settingKeys = Object.keys(settingRefs) as (keyof Settings)[];
@@ -78,6 +83,8 @@ function snapshot(): Settings {
     logging: logging.value,
     logLevel: logLevel.value,
     highFps: highFps.value,
+    fpsEnabled: fpsEnabled.value,
+    fpsAdmin: fpsAdmin.value,
     hybridCompat: hybridCompat.value,
     unitMode: unitMode.value,
     unitCapacity: unitCapacity.value,
@@ -99,6 +106,8 @@ function applySettings(s: Partial<Settings>) {
       logLevel.value = s.logLevel;
     }
     if (typeof s.highFps === "boolean") highFps.value = s.highFps;
+    if (typeof s.fpsEnabled === "boolean") fpsEnabled.value = s.fpsEnabled;
+    if (typeof s.fpsAdmin === "boolean") fpsAdmin.value = s.fpsAdmin;
     if (typeof s.hybridCompat === "boolean") hybridCompat.value = s.hybridCompat;
     if (s.unitMode === "manual" || s.unitMode === "auto") unitMode.value = s.unitMode;
     if (typeof s.unitCapacity === "string") unitCapacity.value = s.unitCapacity;
@@ -244,6 +253,8 @@ export function useSettings() {
     logging,
     logLevel,
     highFps,
+    fpsEnabled,
+    fpsAdmin,
     hybridCompat,
     settingsError,
     settingsSaving,

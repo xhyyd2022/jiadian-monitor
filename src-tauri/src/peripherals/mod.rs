@@ -983,6 +983,10 @@ impl DevKey {
         (self.vid, self.pid)
     }
     /// 给人看的：`1532:0555@3f2a`
+    ///
+    /// 生产代码只用 `settings_key()`（小写、存配置）；这个大写写法只在测试里
+    /// 用来固定「两种写法除大小写外必须一致」这条约定，所以只在测试构建中编译。
+    #[cfg(test)]
     fn label(&self) -> String {
         format!("{:04X}:{:04X}@{}", self.vid, self.pid, self.inst)
     }

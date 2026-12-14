@@ -9,7 +9,7 @@ globalThis.window = { __TAURI_INTERNALS__: { invoke: async (cmd, args) => api[cm
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const fail = () => { throw new Error('拒绝访问'); };
 const defaults = { theme:'dark', devtools:false, silentStart:false, closeToTray:true,
-  logging:true, logLevel:'info', highFps:false, hybridCompat:false, unitMode:'auto',
+  logging:true, logLevel:'info', highFps:false, fpsEnabled:false, fpsAdmin:false, hybridCompat:false, unitMode:'auto',
   unitCapacity:'', unitRate:'', unitTemp:'', unitDuration:'' };
 
 test('设置读取残缺不回写，失败后可重新读取', async () => {
@@ -41,6 +41,22 @@ test('保存失败回滚，重试重新提交失败值，保留后续独立修�
   assert.equal(writes[2].highFps, true);
   assert.equal(writes[2].logging, false);
   assert.equal(s.settingsError.value, '');
+});
+
+test('FPS 扩展开关不改变面板高刷，管理员设置失败单独回滚', async () => {
+  const s = useSettings();
+  api.settings_get = () => defaults;
+  await s.loadSettings();
+  const previousHighFps = s.highFps.value;
+  api.settings_set = ({patch}) => patch.fpsAdmin ? fail() : patch;
+  s.fpsEnabled.value = true;
+  await tick();
+  s.fpsAdmin.value = true;
+  await tick();
+  assert.equal(s.fpsAdmin.value, false);
+  assert.equal(s.fpsEnabled.value, true);
+  assert.equal(s.highFps.value, previousHighFps);
+  assert.match(s.settingsError.value, /拒绝访问/);
 });
 
 test('自启动读取失败与写入失败可区分，写入失败恢复开关', async () => {

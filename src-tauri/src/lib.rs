@@ -1,4 +1,9 @@
+mod activity;
 mod advanced;
+mod fps;
+mod fps_csv;
+mod fps_process;
+mod fps_window;
 mod api;
 mod theme;
 mod assets;
@@ -91,6 +96,7 @@ fn settings_get() -> serde_json::Value {
 #[tauri::command]
 fn settings_set(patch: serde_json::Value) -> Result<serde_json::Value, String> {
     let s = settings::apply_patch(&patch)?;
+    fps::configure();
     logging::info(&format!(
         "[ui] 设置已保存（silent_start={} logging={} high_fps={} units={}）",
         s.silent_start as u8, s.logging as u8, s.high_fps as u8, s.unit_mode
@@ -181,6 +187,7 @@ pub fn request_quit() {
         // 先让调用方把 `200 quitting` 收完再动手：这条命令是 HTTP 请求，
         // 进程退得比应答还快的话，脚本会收到空响应、误判成失败。
         std::thread::sleep(Duration::from_millis(150));
+        fps::shutdown();
         logging::info("退出请求：开始归还设备");
         let released = pipeline::release(2000);
         logging::info(&format!(
@@ -209,6 +216,23 @@ fn greet(name: &str) -> String {
 #[tauri::command]
 fn basic_metrics() -> Vec<metrics::BasicMetric> {
     metrics::basic()
+}
+
+#[tauri::command]
+async fn fps_install() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(fps::install).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn fps_status() -> serde_json::Value { fps::status() }
+
+#[tauri::command]
+async fn fps_export(path: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = serde_json::to_vec_pretty(&fps::snapshot()).map_err(|e| e.to_string())?;
+        std::fs::write(&path, &bytes).map_err(|e| format!("写入失败：{e}"))?;
+        Ok(json!({"path":path,"bytes":bytes.len()}))
+    }).await.map_err(|e| e.to_string())?
 }
 
 /// 导出进阶数据快照（.toml / .txt 内容相同，仅扩展名不同）。
@@ -1044,6 +1068,12 @@ pub fn run() {
             greet,
             basic_metrics,
             advanced_export,
+            fps_install,
+            fps_status,
+            activity::activity_config,
+            activity::activity_save,
+            activity::activity_candidates,
+            fps_export,
             log_event,
             open_devtools,
             set_window_theme,
@@ -1105,9 +1135,11 @@ pub fn run() {
         .run(|app, event| match event {
             // 退出：停管线，释放设备
             tauri::RunEvent::ExitRequested { .. } => {
+                fps::shutdown();
                 pipeline::shutdown(app);
             }
             tauri::RunEvent::Exit => {
+                fps::shutdown();
                 pipeline::shutdown(app);
             }
             // 主窗口销毁即释放（面板窗口还在时应用不退出，等不到 ExitRequested）
@@ -1116,6 +1148,7 @@ pub fn run() {
                 event: tauri::WindowEvent::Destroyed,
                 ..
             } if label == "main" => {
+                fps::shutdown();
                 logging::info("主窗口已销毁：发退出帧并释放设备");
                 pipeline::release(1500);
                 // 关键：离屏面板窗口若还开着，Tauri 认为「还有窗口」→ 不发 ExitRequested →

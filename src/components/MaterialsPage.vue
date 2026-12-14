@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { getCurrentInstance, nextTick, onMounted, ref, watch } from "vue";
 import { Icon } from "@iconify/vue";
+import { hasExt, extTitle } from "../extFlags";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -62,12 +63,16 @@ interface ThemeVariant {
   width: number | null;
   height: number | null;
   advanced: boolean;
+  fps: boolean;
+  activity: boolean;
 }
 interface Theme {
   name: string;
   page: string;
   variants: ThemeVariant[];
   advanced: boolean;
+  fps: boolean;
+  activity: boolean;
 }
 
 const { refresh: refreshOnline, openDir: openOnlineDir } = useOnline();
@@ -279,12 +284,13 @@ watch(tab, async () => {
                 <div class="theme-main" :title="themeSummary(t)">
                   <span class="theme-name">
                     {{ t.name }}
-                    <span
-                      v-if="t.advanced"
-                      class="adv-tri"
-                      title="警告标志：此素材使用进阶数据（原始传感器）"
-                      aria-label="警告标志：使用进阶数据"
-                    ></span>
+                    <Icon
+                      v-if="hasExt(t)"
+                      icon="line-md:alert"
+                      class="adv-flag"
+                      :title="extTitle(t)"
+                      aria-label="警告标志：使用扩展功能"
+                    />
                   </span>
                 </div>
                 <div class="theme-sizes">
@@ -296,12 +302,13 @@ watch(tab, async () => {
                     :type="v.tag === 'v1p' ? 'success' : v.tag === 'v2' ? 'warning' : 'info'"
                   >
                     {{ variantLabel(v) }}
-                    <span
-                      v-if="v.advanced"
-                      class="adv-tri in-tag"
-                      title="警告标志：此尺寸使用进阶数据（原始传感器）"
-                      aria-label="警告标志：使用进阶数据"
-                    ></span>
+                    <Icon
+                      v-if="hasExt(v)"
+                      icon="line-md:alert"
+                      class="adv-flag in-tag"
+                      :title="extTitle(v)"
+                      aria-label="警告标志：使用扩展功能"
+                    />
                   </el-tag>
                 </div>
                 <div class="theme-acts">
@@ -847,20 +854,16 @@ code.path {
   vertical-align: bottom;
 }
 
-/* 进阶数据警告标志 */
-.adv-tri {
+/* 扩展功能警告标志：直接用内置 line-md:alert 图标 */
+.adv-flag {
   display: inline-block;
-  width: 0;
-  height: 0;
   margin-left: 4px;
-  border-left: 4px solid transparent;
-  border-right: 4px solid transparent;
-  border-bottom: 6px solid var(--warn);
-  vertical-align: 1px;
-  opacity: 0.85;
+  color: var(--warn);
+  font-size: 12px;
+  vertical-align: -2px;
 }
-.adv-tri.in-tag {
+.adv-flag.in-tag {
   margin-left: 5px;
-  vertical-align: 0;
+  vertical-align: -1px;
 }
 </style>

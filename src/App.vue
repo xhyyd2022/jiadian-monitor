@@ -6,6 +6,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon, addCollection } from "@iconify/vue";
 import { useSettings } from "./composables/useSettings";
 import { useOnline, urlFor, usesAdvanced } from "./composables/useOnline";
+import { hasExt, extTitle } from "./extFlags";
 import { useAppearance } from "./composables/useAppearance";
 import {
   lhwsState as srcState,
@@ -41,6 +42,8 @@ interface UIOption {
   label: string;
   disabled?: boolean;
   advanced?: boolean;
+  fps?: boolean;
+  activity?: boolean;
 }
 
 const appWindow = getCurrentWindow();
@@ -80,6 +83,8 @@ interface ThemeVariant {
   width: number | null;
   height: number | null;
   advanced: boolean;
+  fps: boolean;
+  activity: boolean;
 }
 interface Theme {
   /** 主题名 = `assets/` 下的文件夹名（可中文） */
@@ -90,6 +95,10 @@ interface Theme {
   variants: ThemeVariant[];
   /** 任一变体使用进阶数据（原始传感器） */
   advanced: boolean;
+  /** 任一变体申请 FPS 扩展 */
+  fps: boolean;
+  /** 任一变体读取程序检测状态 */
+  activity: boolean;
 }
 /** 一台设备（本地物理枚举 + GUI 状态富化） */
 interface DeviceEntry {
@@ -679,6 +688,8 @@ const themeOptions = computed<UIOption[]>(() =>
     value: t.name,
     label: `${t.name}${pageOf(t.name) ? "" : "（缺此尺寸）"}`,
     advanced: t.advanced,
+    fps: t.fps,
+    activity: t.activity,
   })),
 );
 /// 设备下拉选项（无设备时保留「无设备」占位）
@@ -1786,12 +1797,13 @@ onUnmounted(() => {
                       :disabled="t.disabled"
                     >
                       <span>{{ t.label }}</span>
-                      <span
-                        v-if="t.advanced"
-                        class="adv-tri"
-                        title="警告标志：此素材使用进阶数据（原始传感器）"
-                        aria-label="警告标志：使用进阶数据"
-                      ></span>
+                      <Icon
+                        v-if="hasExt(t)"
+                        icon="line-md:alert"
+                        class="adv-flag"
+                        :title="extTitle(t)"
+                        aria-label="警告标志：使用扩展功能"
+                      />
                     </el-option>
                   </el-select>
                   <div v-else-if="onlineLoading && !onlineSources.length" class="online-state">
@@ -1823,12 +1835,13 @@ onUnmounted(() => {
                       :disabled="o.disabled"
                     >
                       <span>{{ o.label }}</span>
-                      <span
-                        v-if="o.advanced"
-                        class="adv-tri"
-                        title="警告标志：此素材使用进阶数据（原始传感器）"
-                        aria-label="警告标志：使用进阶数据"
-                      ></span>
+                      <Icon
+                        v-if="hasExt(o)"
+                        icon="line-md:alert"
+                        class="adv-flag"
+                        :title="extTitle(o)"
+                        aria-label="警告标志：使用扩展功能"
+                      />
                     </el-option>
                   </el-select>
 
@@ -3140,16 +3153,12 @@ button.run-badge {
   color: var(--sub);
 }
 
-/* 进阶数据警告标志：不新增图标，用告警色三角 */
-.adv-tri {
+/* 扩展功能警告标志：直接用内置 line-md:alert 图标 */
+.adv-flag {
   display: inline-block;
-  width: 0;
-  height: 0;
   margin-left: 5px;
-  border-left: 4px solid transparent;
-  border-right: 4px solid transparent;
-  border-bottom: 6px solid var(--warn);
-  vertical-align: 1px;
-  opacity: 0.85;
+  color: var(--warn);
+  font-size: 12px;
+  vertical-align: -2px;
 }
 </style>

@@ -1,4 +1,4 @@
-▷ 技能仓库：https://github.com/xhyyd2022/jiadian-monitor-skills
+﻿▷ 技能仓库：https://github.com/xhyyd2022/jiadian-monitor-skills
   需要完整规范、检查脚本与已验收样例时，可先阅读仓库中的 SKILL.md。
   技能与生成的素材采用 CC BY-NC-SA 4.0（署名—非商业—相同方式共享）。
 
@@ -13,6 +13,12 @@
    · **是否需要进阶数据（LHS 原始传感器）？**默认不需要；需要时**必须先有「导出全部快照」文件**，
      只从文件 `sensors[]` 选 `hardware_types` / `sensor_types` / `identifiers`，再生成 `advanced-request` +
      `__setAdvanced`。不需要就完全不写进阶块。
+   · **是否需要按程序 / 全屏自动切页？** 需要时**必须先拿到名单文件** `activity.json`（exe 同级，
+     由「设置 → 性能与数据源 → 程序检测」保存），只能使用其中的 `lists[].id` / `name`；
+     不得自造名单标识，也不要让素材提交程序名。切页规则由素材实现，但必须先问清用户要怎样切。
+   · **是否需要显示 FPS？** 需要时**必须先拿到 `GET /fps/snapshot` 导出的 JSON**（设置 → FPS → 导出 FPS JSON），
+     只从里面的字段挑；同时用户要在设置里开启 FPS 并完成「下载并校验」。
+     **只判断全屏不需要采集器**，此时不要写 FPS 采集块。两项都不需要就完全不写 fps / activity 逻辑。
    · **背景底图走哪种？**（三选一，必须问，见下）
    · 动效偏好？（完全静态 / 轻微呼吸感 / 有扫描线之类）
    · 有没有品牌色或必须避开的颜色？
@@ -27,6 +33,13 @@
   ⓒ **在线 URL**：直接用完整 URL，例如 `url("https://example.com/bg.png")`
      （面板在上位机所在电脑的 WebView2 里渲染，**电脑联网**即可）。
   选定后**在交付说明里写明用了哪一种**；如果选了 ⓑ 但没有对应文件，先问我，不要自己造路径。
+▷ 可选扩展先要文件（缺就先问，别猜、别编）
+   | 功能 | 必交文件 | 拿不到时 |
+   | FPS 帧率显示 | `fps-snapshot.json`（`GET /fps/snapshot` 或设置里的「导出 FPS JSON」） | 让用户先导出；仅需全屏就改用窗口字段，不申请采集 |
+   | 程序 / 全屏自动切页 | `activity.json`（含各名单 `id` 与 `name`） | 让用户先保存名单，或至少提供名单标识 |
+   | 进阶原始传感器 | 「导出全部快照」文件 | 让用户先导出 |
+   文件里的字段 / 标识是**唯一可信来源**；文档示例不能替代本机实际值。
+
 ▷ 工作流（四步；第 ④ 步是强制闸门）
   ① 复述理解 → ② **问清上面几件事** → ③ 写代码 → ④ 过「第三部分 · 交付闸门」
   闸门不过就**就地改代码**，改完**整份清单重跑**（不是只重跑失败那一项）。
@@ -178,10 +191,28 @@
   □ 数据只走独立回调，不进 __setSlot；使用后主题/素材列表名称后会显示“警告标志”。
   □ 选择条件可先查 `GET /advanced/schema`，别自己猜 identifier。
 
+■ 1.1c FPS（独立可选扩展，1.1.0 起）
+  说明：帧率是独立指标、独立接口；只有明确要求显示 FPS 时才接。
+  □ 开工前先拿到 `fps-snapshot.json`（`GET /fps/snapshot` 或设置里导出），从中挑**需要显示的字段**；没有文件就先问用户，不要凭示例猜。
+  □ FPS 只走 `POST /fps`，不放进普通指标、`advanced-request` 或 `__setAdvanced`。字段字典查 `GET /fps/schema`（89 项，含窗口字段），完整样本用 `GET /fps/snapshot`。
+  □ 本地素材在 `</body>` 前声明 `<script type="application/json" id="fps-request">{"fields":["displayedFps","presentedFps","MsBetweenPresents","PresentMode"]}</script>`，并实现 `window.__setFps = d => { /* 使用 d.displayedFps */ }`。申请后每秒回调一次，值不变也回调。
+  □ 空值 / `null` 显示 —，**不要当 0**；`displayedFps` 与 `presentedFps` 口径不同，标题写清用哪一个。
+  □ 用户需在设置里开启 FPS 并完成「下载并校验」；未安装时回调不会来，页面要能停在 — 并说明原因。
+  □ 使用 FPS 的素材会在列表名称旁显示警告标志（三角形感叹号）；仅全屏字段同样算使用扩展。
+  □ 只需全屏状态可申请 `isFullscreen`（属于窗口字段），**无需启动 PresentMon**。
+  □ 一个 HTML 内有多块独立区域时可用页面组（仅本地素材注入）：`const g = window.jiadianGroups.subscribe('main', { fps: ['displayedFps'], onData(d){…}, onWindow(w){…} });`，返回 `{ setVisible(v), dispose() }`。`onData` 只收到本组申请的字段，`onWindow` 收到窗口状态与变化（含 `seq`、`initial`）。整页 `fps-request` 与各组在每秒合并为一次请求，字段互不串；`setVisible(false)` 或页面隐藏时暂停。
+
+■ 1.1d 程序检测（独立可选，1.1.0 起）
+  说明：名单在应用内维护，素材只按名单标识读状态，并自行决定是否切页。
+  □ 开工前先拿到 `activity.json`（「设置 → 性能与数据源 → 程序检测」保存），只用其中的 `lists[].id` / `name`；不得自造标识，也不提交程序名。
+  □ 每秒读一次 `GET /activity`，返回 `isFullscreen`（null = 未开启或未知）、`windowMode`、`confidence`、`processes`（false = 快照失败）、`lists.<标识>.{name,running,foreground}`。
+  □ `running` 只统计**有窗口打开**的程序：只剩托盘图标、没有窗口不算运行；`foreground` 表示其窗口是否在前台。`null` 表示未开启或暂时无法判断，**与 `false`（已检测且未命中）必须分开处理**。
+  □ 切页、防抖与多个名单同时命中时的优先级都由素材决定；应用内不实现自动切页，也不注入该逻辑。示例骨架见 `app/assets/自动切页演示/v1p/index.html`。
+  □ 读取 `/activity` 的素材也会在列表名称旁显示警告标志（三角形感叹号）。
 
 ■ 1.2 文本槽（会变的文字怎么标）
-  说明：页面与上位机之间**唯一**的数据通道，全部硬性。
-  静态文字（标题 / 单位 / 说明）**直接写死，不加 data-slot**；会变的文字**一律**用
+  本节只适用于普通指标和外设。进阶原始传感器见 1.1b，FPS 独立扩展见 1.1c，程序检测见 1.1d。
+  静态文字（标题 / 单位 / 说明）**直接写死，不加 data-slot**。普通指标和外设的动态文字用
   {{名字}} 占位符 + **同名** data-slot，**名字必须取自【标准占位符】**（如 cpu_load / gpu1_temp）：
        <span data-slot="cpu_load" data-fmt="0" data-suffix="%" data-warn="75" data-danger="90">{{cpu_load}}</span>
   □ data-fmt = 小数位；data-group="1" = 千分位；data-suffix = 单位
@@ -371,6 +402,11 @@
 背景底图：☐ 纯 CSS 渐变/图案   ☐ 本地文件（与 HTML 同目录）______   ☐ 在线 URL ______
 监控传感器：__________________________________（从【标准占位符】里挑，如 cpu_load / gpu1_temp / mem_pct /
                                               只画外设电量就用 mouse1_pct / kbd1_pct / mouse1_status）
+可选扩展（逐项勾选，勾了就附对应文件）：
+  ☐ 进阶原始传感器 —— 附「导出全部快照」文件：____________
+  ☐ FPS 显示 —— 附 `fps-snapshot.json`：____________（需在设置里开启 FPS 并完成下载校验）
+  ☐ 程序 / 全屏自动切页 —— 附 `activity.json`：____________
+     切页规则：全屏 → ____ ｜ 名单前台 → ____ ｜ 仅后台有窗口 → ____ ｜ 都未命中 → ____
 内容：____________________________________________
 （示例：深色科技风性能监控面板：顶部标题与状态灯；左侧 CPU / 内存两个卡片，各带百分比数字与
 进度条；右下角一个小柱状图（6 根错相位跳动）；底部一条告警行。

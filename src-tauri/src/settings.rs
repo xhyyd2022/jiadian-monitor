@@ -11,6 +11,8 @@
 //! silent_start=0
 //! logging=1
 //! high_fps=0
+//! fps_enabled=0
+//! fps_admin=0
 //! [ui]
 //! theme=dark
 //! close_to_tray=1
@@ -42,6 +44,10 @@ pub struct Settings {
     /// 只在 `logging` 开启时有意义。
     pub log_level: String,
     pub high_fps: bool,
+    /// 允许按需采集帧率，与面板高刷独立。
+    pub fps_enabled: bool,
+    /// 仅 PresentMon 启动时请求管理员权限，主程序不提权。
+    pub fps_admin: bool,
     /// 手动切换 CPU 数据源：关闭用 LHS CPU Total；开启才使用 PDH/系统时间自算。
     /// 开启后可额外输出 P/E 分组；同构核不输出分组但仍遵守手动选择。
     pub hybrid_compat: bool,
@@ -171,6 +177,8 @@ impl Default for Settings {
             logging: true,
             log_level: "info".into(),
             high_fps: false,
+            fps_enabled: false,
+            fps_admin: false,
             hybrid_compat: false,
             theme: "dark".into(),
             close_to_tray: true,
@@ -223,6 +231,8 @@ impl Settings {
                 }
             },
             high_fps: s("app.high_fps").map(truthy).unwrap_or(d.high_fps),
+            fps_enabled: s("app.fps_enabled").map(truthy).unwrap_or(d.fps_enabled),
+            fps_admin: s("app.fps_admin").map(truthy).unwrap_or(d.fps_admin),
             hybrid_compat: s("app.hybrid_compat").map(truthy).unwrap_or(d.hybrid_compat),
             theme: {
                 let def = d.theme.clone();
@@ -281,6 +291,10 @@ impl Settings {
              log_level={}\n\
              ; 高刷模式：1 = 面板 / 预览 ~30fps，0 = 普通 ~10fps（省 CPU）\n\
              high_fps={}\n\
+             ; 允许按需采集 FPS（首次使用需在设置中下载并校验 PresentMon）\n\
+             fps_enabled={}\n\
+             ; 仅 PresentMon 每次启动时请求管理员权限，主程序不提权\n\
+             fps_admin={}\n\
              ; 大小核兼容模式：0 = LHS CPU Total，1 = 自算 CPU 占用率；\n\
              ; 手动开启；切换后自算需重新采样，缺值显示不可用，不跨模式回退\n\
              hybrid_compat={}\n\
@@ -313,6 +327,8 @@ impl Settings {
             b(self.logging),
             self.log_level,
             b(self.high_fps),
+            b(self.fps_enabled),
+            b(self.fps_admin),
             b(self.hybrid_compat),
             self.theme,
             b(self.close_to_tray),
@@ -525,6 +541,8 @@ fn patched(previous: &Settings, patch: &Value) -> Settings {
         s.log_level = lv;
     }
     s.high_fps = b("highFps", s.high_fps);
+    s.fps_enabled = b("fpsEnabled", s.fps_enabled);
+    s.fps_admin = b("fpsAdmin", s.fps_admin);
     s.hybrid_compat = b("hybridCompat", s.hybrid_compat);
     s.close_to_tray = b("closeToTray", s.close_to_tray);
     s.devtools = b("devtools", s.devtools);
@@ -588,6 +606,8 @@ pub fn to_json(s: &Settings) -> Value {
         "logging": s.logging,
         "logLevel": s.log_level,
         "highFps": s.high_fps,
+        "fpsEnabled": s.fps_enabled,
+        "fpsAdmin": s.fps_admin,
         "hybridCompat": s.hybrid_compat,
         "theme": s.theme,
         "closeToTray": s.close_to_tray,
@@ -608,6 +628,25 @@ pub fn to_json(s: &Settings) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fps_defaults_off_and_round_trips_independently() {
+        let legacy = Settings::from_map(&parse("[app]\nhigh_fps=1\n"));
+        assert!(!legacy.fps_enabled && !legacy.fps_admin);
+        for enabled in [false, true] {
+            for admin in [false, true] {
+                let s = patched(&legacy, &json!({"fpsEnabled": enabled, "fpsAdmin": admin}));
+                assert_eq!((s.fps_enabled, s.fps_admin), (enabled, admin));
+                assert!(s.high_fps);
+                let restored = Settings::from_map(&parse(&s.to_ini()));
+                assert_eq!(restored, s);
+                let data = to_json(&restored);
+                assert_eq!(data["fpsEnabled"], enabled);
+                assert_eq!(data["fpsAdmin"], admin);
+                assert_eq!(patched(&s, &json!({"fpsEnabled": "true", "fpsAdmin": 1})), s);
+            }
+        }
+    }
 
     #[test]
     fn hybrid_mode_defaults_to_lhs() {

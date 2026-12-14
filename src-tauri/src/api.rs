@@ -28,8 +28,8 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -184,10 +184,10 @@ pub fn api_status_probe() -> LocalApiState {
 
 /// `--api-status` 的 JSON 输出。
 pub fn api_status_json() -> String {
-    serde_json::to_string_pretty(&api_status_probe())
-        .unwrap_or_else(|e| format!("{{\"status\":\"unavailable\",\"message\":\"序列化失败：{e}\"}}"))
+    serde_json::to_string_pretty(&api_status_probe()).unwrap_or_else(|e| {
+        format!("{{\"status\":\"unavailable\",\"message\":\"序列化失败：{e}\"}}")
+    })
 }
-
 
 /// 修复「端口被 Windows 保留段占用」：提权重启一次 WinNAT，然后等端口释放。
 ///
@@ -211,11 +211,8 @@ pub fn local_api_repair() -> Result<LocalApiState, String> {
     let exe = std::env::current_exe().map_err(|e| format!("取不到自身程序路径：{e}"))?;
     REPAIR_ACTIVE.store(true, Ordering::SeqCst);
     REBIND_NOW.store(true, Ordering::SeqCst);
-    let result = crate::lhws_install::run_elevated(
-        &exe.to_string_lossy(),
-        "--api-repair-helper",
-        120_000,
-    );
+    let result =
+        crate::lhws_install::run_elevated(&exe.to_string_lossy(), "--api-repair-helper", 120_000);
     REPAIR_ACTIVE.store(false, Ordering::SeqCst);
     let code = result?;
     crate::logging::info(&format!(
@@ -236,7 +233,10 @@ pub fn local_api_repair() -> Result<LocalApiState, String> {
     // 没恢复：把命令退出码一并带出去，用户/日志能看到是不是服务本身不存在。
     let mut now = local_api_state();
     now.message = if code == 0 {
-        format!("{} 重启 WinNAT 后端口仍未释放，可能需要重启电脑。", now.message)
+        format!(
+            "{} 重启 WinNAT 后端口仍未释放，可能需要重启电脑。",
+            now.message
+        )
     } else {
         format!("{} 重启 WinNAT 返回退出码 {code}。", now.message)
     };
@@ -297,6 +297,7 @@ const JSON: &str = "application/json; charset=utf-8";
 const TEXT: &str = "text/plain; charset=utf-8";
 
 pub fn spawn() {
+    crate::fps::configure();
     thread::spawn(|| {
         // IPv4 与 IPv6 回环是两个不同的 socket（都不是通配地址），互不冲突。
         // - IPv4 失败 → 端口被别的程序占了，或落在系统保留段里；
@@ -354,7 +355,8 @@ pub fn spawn() {
                 // 分小段睡：修复完端口后把 REBIND_NOW 置真，能立刻重试而不用干等 5 秒。
                 // 修复进行中则每 200ms 就重试一次——要赶在 WinNAT 重新占段之前把端口抢过来。
                 for _ in 0..25 {
-                    if REBIND_NOW.swap(false, Ordering::SeqCst) || REPAIR_ACTIVE.load(Ordering::SeqCst)
+                    if REBIND_NOW.swap(false, Ordering::SeqCst)
+                        || REPAIR_ACTIVE.load(Ordering::SeqCst)
                     {
                         break;
                     }
@@ -504,14 +506,46 @@ fn handle(mut s: TcpStream) -> std::io::Result<()> {
     // 只解析需要的头：Origin 用来把「唤起/退出」限制在本机页面（file:// → Origin: null）。
     let mut origin: Option<String> = None;
     for line in head.lines().skip(1) {
-        let Some((k, v)) = line.split_once(':') else { continue };
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
         if k.trim().eq_ignore_ascii_case("origin") {
             origin = Some(v.trim().to_string());
             break;
         }
     }
 
-    let (status, ctype, body) = {
+    // 快照可能等待首帧，既不能占用硬件串行锁，也不能阻塞单地址 accept。
+    if method == "GET" && route == "/fps/snapshot" && fps_allowed(origin.as_deref()) {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        if BUSY.swap(true, Ordering::AcqRel) {
+            return respond(
+                &mut s,
+                "429 Too Many Requests",
+                JSON,
+                r#"{"error":"snapshot busy"}"#,
+            );
+        }
+        struct Slot;
+        impl Drop for Slot {
+            fn drop(&mut self) {
+                BUSY.store(false, Ordering::Release);
+            }
+        }
+        let slot = Slot;
+        thread::Builder::new()
+            .name("fps-export".into())
+            .spawn(move || {
+                let _slot = slot;
+                let _ = respond(&mut s, "200 OK", JSON, &crate::fps::snapshot().to_string());
+            })?;
+        return Ok(());
+    }
+    let (status, ctype, body) = if route == "/activity" {
+        activity_dispatch(&method, origin.as_deref(), &body)
+    } else if route == "/fps" || route.starts_with("/fps/") {
+        fps_dispatch(&method, route, origin.as_deref(), &body)
+    } else {
         let _serial = DISPATCH.lock().unwrap_or_else(|e| e.into_inner());
         dispatch(&method, route, origin.as_deref(), &body)
     };
@@ -538,6 +572,109 @@ fn respond(s: &mut TcpStream, status: &str, ctype: &str, body: &str) -> std::io:
 /// 控制类接口只允许本机来源：`file://` 页面（`Origin: null`）或本机命令行（无 Origin）。
 fn control_allowed(origin: Option<&str>) -> bool {
     origin.is_none_or(|o| o.eq_ignore_ascii_case("null"))
+}
+
+fn fps_allowed(origin: Option<&str>) -> bool {
+    control_allowed(origin) || origin.is_some_and(crate::pipeline::fps_origin_active)
+}
+
+/// 程序检测只读接口：素材按名单标识读取状态，不提交程序名。
+/// 与 FPS、硬件数据互不依赖，也不持有 DISPATCH。
+fn activity_dispatch(
+    method: &str,
+    _origin: Option<&str>,
+    _body: &str,
+) -> (&'static str, &'static str, String) {
+    match method {
+        "OPTIONS" => ("204 No Content", TEXT, String::new()),
+        "GET" | "HEAD" => ("200 OK", JSON, crate::activity::snapshot().to_string()),
+        _ => (
+            "405 Method Not Allowed",
+            JSON,
+            r#"{"error":"activity is read-only"}"#.into(),
+        ),
+    }
+}
+
+/// FPS 路由独立于硬件数据，不持有 DISPATCH。快照在 handle 中异步派发。
+fn fps_dispatch(
+    method: &str,
+    route: &str,
+    origin: Option<&str>,
+    body: &str,
+) -> (&'static str, &'static str, String) {
+    match (method, route) {
+        ("OPTIONS", _) => ("204 No Content", TEXT, String::new()),
+        ("GET", "/fps/schema") => ("200 OK", JSON, crate::fps::schema().to_string()),
+        _ if !fps_allowed(origin) => (
+            "403 Forbidden",
+            JSON,
+            r#"{"error":"inactive origin"}"#.into(),
+        ),
+        ("GET", "/fps/window") => ("200 OK", JSON, crate::fps::changes(None).to_string()),
+        ("POST", "/fps/window") => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Cursor {
+                since: Option<u64>,
+                panel: Option<u64>,
+            }
+            match serde_json::from_str::<Cursor>(body) {
+                Ok(c)
+                    if c.panel
+                        .is_some_and(|id| !crate::pipeline::fps_panel_active(id)) =>
+                {
+                    ("200 OK", JSON, r#"{"paused":true}"#.into())
+                }
+                Ok(c) => ("200 OK", JSON, crate::fps::changes(c.since).to_string()),
+                Err(_) => (
+                    "400 Bad Request",
+                    JSON,
+                    r#"{"error":"invalid window cursor"}"#.into(),
+                ),
+            }
+        }
+        ("POST", "/fps") => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct FpsRequest {
+                fields: Vec<String>,
+                panel: Option<u64>,
+            }
+            match serde_json::from_str::<FpsRequest>(body) {
+                Ok(req)
+                    if req
+                        .panel
+                        .is_some_and(|id| !crate::pipeline::fps_panel_active(id)) =>
+                {
+                    ("200 OK", JSON, r#"{"paused":true}"#.into())
+                }
+                Ok(req)
+                    if (1..=128).contains(&req.fields.len())
+                        && req
+                            .fields
+                            .iter()
+                            .all(|k| crate::fps::schema().get(k).is_some()) =>
+                {
+                    (
+                        "200 OK",
+                        JSON,
+                        crate::fps::filtered(&req.fields).to_string(),
+                    )
+                }
+                _ => (
+                    "400 Bad Request",
+                    JSON,
+                    r#"{"error":"expected fields from /fps/schema"}"#.into(),
+                ),
+            }
+        }
+        _ => (
+            "404 Not Found",
+            JSON,
+            r#"{"error":"unknown fps endpoint"}"#.into(),
+        ),
+    }
 }
 
 fn dispatch(
@@ -573,21 +710,24 @@ fn dispatch(
             ),
         },
         ("GET", "/advanced/schema") => ("200 OK", JSON, crate::advanced::schema_json()),
-        ("POST", "/advanced") => match serde_json::from_str::<crate::advanced::AdvancedRequest>(body) {
-            Ok(req) => match crate::advanced::filtered_json(&req) {
-                Ok(body) => ("200 OK", JSON, body),
+        ("POST", "/advanced") => {
+            match serde_json::from_str::<crate::advanced::AdvancedRequest>(body) {
+                Ok(req) => match crate::advanced::filtered_json(&req) {
+                    Ok(body) => ("200 OK", JSON, body),
+                    Err(e) => (
+                        "500 Internal Server Error",
+                        JSON,
+                        serde_json::json!({ "error": e }).to_string(),
+                    ),
+                },
                 Err(e) => (
-                    "500 Internal Server Error",
+                    "400 Bad Request",
                     JSON,
-                    serde_json::json!({ "error": e }).to_string(),
+                    serde_json::json!({ "error": format!("advanced-request 解析失败：{e}") })
+                        .to_string(),
                 ),
-            },
-            Err(e) => (
-                "400 Bad Request",
-                JSON,
-                serde_json::json!({ "error": format!("advanced-request 解析失败：{e}") }).to_string(),
-            ),
-        },
+            }
+        }
         ("GET", "/settings") => (
             "200 OK",
             JSON,
@@ -628,7 +768,11 @@ fn dispatch(
         // 在线素材是 https 远程页面，Origin 非 null → 403，不能退出/唤起 app。
         (_, "/app/show") => {
             if !control_allowed(origin) {
-                ("403 Forbidden", TEXT, "forbidden: local origin only".to_string())
+                (
+                    "403 Forbidden",
+                    TEXT,
+                    "forbidden: local origin only".to_string(),
+                )
             } else {
                 crate::show_main_window();
                 ("200 OK", TEXT, "ok".to_string())
@@ -636,7 +780,11 @@ fn dispatch(
         }
         (_, "/app/quit") => {
             if !control_allowed(origin) {
-                ("403 Forbidden", TEXT, "forbidden: local origin only".to_string())
+                (
+                    "403 Forbidden",
+                    TEXT,
+                    "forbidden: local origin only".to_string(),
+                )
             } else {
                 crate::request_quit();
                 ("200 OK", TEXT, "quitting".to_string())
@@ -653,6 +801,16 @@ fn index() -> String {
         "version": env!("CARGO_PKG_VERSION"),
         "note": "只监听回环地址（127.0.0.1 / [::1]，localhost 亦可），仅本机可访问；数据接口不做鉴权，控制接口仅接受本机来源（无 Origin / Origin: null）",
         "base": base_url(),
+        "fps": [
+            { "method": "POST", "path": "/fps", "desc": "独立可选 FPS 扩展，按 fields 数组申请，直接返回指定字段" },
+            { "method": "GET", "path": "/fps/schema", "desc": "FPS 和窗口字段字典，不启动采集" },
+            { "method": "GET", "path": "/fps/snapshot", "desc": "一次性全字段快照（最多等待首帧 5 秒）" },
+            { "method": "GET", "path": "/fps/window", "desc": "当前前台窗口状态及游标" },
+            { "method": "POST", "path": "/fps/window", "desc": "读取 since 游标之后的窗口变化" }
+        ],
+        "activity": [
+            { "method": "GET", "path": "/activity", "desc": "程序检测状态：全屏与各名单运行/前台，只读，不含程序名" }
+        ],
         "endpoints": [
             { "method": "GET",  "path": "/",         "desc": "本索引" },
             { "method": "GET",  "path": "/version",  "desc": "版本号" },
@@ -678,6 +836,170 @@ fn index() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "manual loopback timing, run by itself with the FPS collector disabled"]
+    fn profile_fps_http() {
+        use std::time::Instant;
+        let names = [
+            "displayedFps",
+            "presentedFps",
+            "MsBetweenPresents",
+            "MsBetweenDisplayChange",
+            "MsGPUBusy",
+            "MsGPUTime",
+            "MsCPUBusy",
+            "MsCPUWait",
+            "MsGPUWait",
+            "MsGPULatency",
+            "MsUntilDisplayed",
+            "MsInPresentAPI",
+            "MsRenderPresentLatency",
+            "PresentMode",
+            "FrameType",
+            "PresentRuntime",
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let send = |keys: &[&str]| {
+            let body = serde_json::json!({"fields":keys}).to_string();
+            let req = format!(
+                "POST /fps HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let mut client = TcpStream::connect(addr).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            client.write_all(req.as_bytes()).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"));
+            let reply: serde_json::Value =
+                serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(reply.as_object().unwrap().len(), keys.len());
+            req.len() + response.len()
+        };
+        const ROUNDS: usize = 30;
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..(ROUNDS + 1) * 20 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let (head, body) = read_request(&mut stream).unwrap();
+                    assert!(head.starts_with("POST /fps HTTP/1.1"));
+                    let (status, ty, json) = fps_dispatch("POST", "/fps", None, &body);
+                    respond(&mut stream, status, ty, &json).unwrap();
+                }
+            });
+            let mut samples: [Vec<u128>; 5] = Default::default();
+            let mut bytes = [0; 5];
+            let origin = Instant::now();
+            for r in 0..=ROUNDS {
+                let target = origin + Duration::from_secs(r as u64);
+                thread::sleep(target.saturating_duration_since(Instant::now()));
+                for pos in 0..5 {
+                    let i = (r + pos) % 5;
+                    let start = Instant::now();
+                    bytes[i] = if i == 4 {
+                        names.chunks(1).map(send).sum()
+                    } else {
+                        send(&names[..[2, 3, 12, 16][i]])
+                    };
+                    if r > 0 {
+                        samples[i].push(start.elapsed().as_nanos());
+                    }
+                }
+            }
+            for (i, v) in samples.iter_mut().enumerate() {
+                v.sort_unstable();
+                eprintln!(
+                    "http={} rounds={} bytes={} p50_ns={} p95_ns={} max_ns={}",
+                    ["2", "3", "12", "16", "16x1"][i],
+                    v.len(),
+                    bytes[i],
+                    v[14],
+                    v[28],
+                    v[29]
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn fps_routes_and_legacy_filters() {
+        use super::fps_dispatch as dispatch;
+        let body = r#"{"fields":["isFullscreen"]}"#;
+        let (status, _, data) = dispatch("POST", "/fps", Some("null"), body);
+        assert_eq!(status, "200 OK");
+        let data: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(data.as_object().unwrap().len(), 1);
+        assert!(data.get("isFullscreen").is_some());
+        assert_eq!(
+            dispatch("POST", "/fps", Some("https://example.org"), body).0,
+            "403 Forbidden"
+        );
+        for invalid in [
+            r#"{"all":true}"#,
+            r#"{"fields":[]}"#,
+            r#"{"fields":["CPU"]}"#,
+        ] {
+            assert_eq!(dispatch("POST", "/fps", None, invalid).0, "400 Bad Request");
+        }
+        let legacy_schema = crate::advanced::schema_json();
+        assert!(!legacy_schema.contains("presentedFps"));
+        assert_eq!(
+            dispatch("GET", "/advanced/schema", None, "").0,
+            "404 Not Found"
+        );
+        assert_eq!(
+            dispatch("GET", "/fps/snapshot", Some("https://example.org"), "").0,
+            "403 Forbidden"
+        );
+        assert_eq!(
+            dispatch("POST", "/fps/window", None, r#"{"since":-1}"#).0,
+            "400 Bad Request"
+        );
+        assert_eq!(
+            dispatch("POST", "/fps/window", None, r#"{"panel":0}"#).2,
+            r#"{"paused":true}"#
+        );
+        let legacy = serde_json::from_str::<crate::advanced::AdvancedRequest>(
+            r#"{"enabled":true,"all":true}"#,
+        )
+        .unwrap();
+        let old = crate::advanced::filtered_json(&legacy).unwrap();
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&old)
+                .unwrap()
+                .get("fps")
+                .is_none()
+        );
+        let catalog: serde_json::Value = serde_json::from_str(&index()).unwrap();
+        assert!(
+            catalog["fps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["path"].as_str().unwrap().starts_with("/fps"))
+        );
+        assert!(!catalog["endpoints"].to_string().contains("/fps"));
+    }
+
+    /// 程序检测只读：素材直接读取状态，接口不接受程序名或切换指令。
+    #[test]
+    fn activity_route_is_read_only() {
+        let (status, _, body) = activity_dispatch("GET", None, "");
+        assert_eq!(status, "200 OK");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        for key in ["isFullscreen", "windowMode", "processes", "lists"] {
+            assert!(v.get(key).is_some(), "{key}");
+        }
+        assert_eq!(
+            activity_dispatch("POST", None, "{}").0,
+            "405 Method Not Allowed"
+        );
+        assert_eq!(activity_dispatch("OPTIONS", None, "").0, "204 No Content");
+    }
 
     /// 端口状态分类：三种典型错误必须落到正确分支，界面靠它决定要不要给「一键修复」。
     #[test]
@@ -777,7 +1099,10 @@ mod tests {
         // 以前一次最多读 4096 字节，超过就被截断。
         let body = format!(
             r#"{{"enabled":true,"identifiers":[{}]}}"#,
-            (0..400).map(|i| format!("\"/amdcpu/0/clock/{i}\"")).collect::<Vec<_>>().join(",")
+            (0..400)
+                .map(|i| format!("\"/amdcpu/0/clock/{i}\""))
+                .collect::<Vec<_>>()
+                .join(",")
         );
         assert!(body.len() > 4096);
         let (_, b) = post(&body, Duration::ZERO).unwrap();
@@ -788,8 +1113,11 @@ mod tests {
 
     #[test]
     fn request_without_body() {
-        let (_, b) = round_trip(vec![b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n".to_vec()], Duration::ZERO)
-            .unwrap();
+        let (_, b) = round_trip(
+            vec![b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n".to_vec()],
+            Duration::ZERO,
+        )
+        .unwrap();
         assert_eq!(b, "");
     }
 

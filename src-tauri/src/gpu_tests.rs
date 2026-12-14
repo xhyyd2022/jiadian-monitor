@@ -264,16 +264,30 @@ fn webview_ab() {
         "auto" => (),
         _ => panic!("bad mode"),
     }
+    // Cover setup and shutdown too: the async timeout only starts after window creation.
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if matches!(done_rx.recv_timeout(Duration::from_secs(95)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+            eprintln!("BENCH timeout during WebView2 startup or teardown");
+            std::process::exit(2);
+        }
+    });
+    eprintln!("BENCH creating isolated host");
     let mut ctx = tauri::generate_context!();
     ctx.config_mut().app.windows.clear();
     let (tx, rx) = std::sync::mpsc::channel();
     let app = tauri::Builder::default()
         .any_thread()
         .setup(move |app| {
+            // Do not block the event loop during synchronous WebView2 creation.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+            eprintln!("BENCH creating hidden window");
             let win = tauri::WebviewWindowBuilder::new(
-                app,
+                &handle,
                 "panel",
-                tauri::WebviewUrl::External("about:blank".parse()?),
+                tauri::WebviewUrl::External(tauri::Url::parse("about:blank").map_err(|e| e.to_string())?),
             )
             .inner_size(320., 240.)
             .decorations(false)
@@ -281,13 +295,10 @@ fn webview_ab() {
             .skip_taskbar(true)
             .visible(false)
             .additional_browser_args(&args)
-            .build()?;
-            // Native capture uses physical window pixels even with CDP metrics overridden.
-            win.set_size(tauri::PhysicalSize::new(320u32, 240u32))?;
-            let handle = app.handle().clone();
-            std::thread::spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    tokio::runtime::Runtime::new().unwrap().block_on(async {
+            .build().map_err(|e| e.to_string())?;
+            eprintln!("BENCH hidden window ready");
+            win.set_size(tauri::PhysicalSize::new(320u32, 240u32)).map_err(|e| e.to_string())?;
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
                         tokio::time::timeout(Duration::from_secs(75), bench(dir, mode, win))
                             .await
                             .map_err(|e| e.to_string())?
@@ -301,6 +312,8 @@ fn webview_ab() {
         })
         .build(ctx)
         .unwrap();
+    eprintln!("BENCH starting event loop");
     app.run_return(|_, _| {});
-    rx.recv().unwrap().unwrap();
+    let _ = done_tx.send(());
+    rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
 }
