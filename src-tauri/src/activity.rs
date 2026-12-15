@@ -16,8 +16,9 @@ use windows_sys::Win32::{
     Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
     System::{Diagnostics::ToolHelp::*, RemoteDesktop::ProcessIdToSessionId},
     UI::WindowsAndMessaging::{
-        EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-        GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, WS_EX_TOOLWINDOW,
+        EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+        WS_EX_TOOLWINDOW,
     },
 };
 
@@ -250,6 +251,114 @@ pub fn activity_candidates() -> Vec<Candidate> {
             .then_with(|| a.exe.to_ascii_lowercase().cmp(&b.exe.to_ascii_lowercase()))
     });
     out
+}
+
+/// 从候选里选 FPS 目标：**全屏优先**，同优先级按名单顺序（先识别到的）取第一个。
+/// 输入 `(是否全屏, 名单顺序, EnumWindows 顺序)`；返回值仅用于单测验证优先级。
+#[cfg(test)]
+fn pick_fps_candidate(candidates: &[(bool, usize, usize)]) -> Option<usize> {
+    candidates
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, c)| (!c.0, c.1, c.2))
+        .map(|(i, _)| i)
+}
+
+/// FPS 采集优先看的窗口：程序名单里的窗口。
+///
+/// 优先级：同时有多个名单窗口时，**任一个处于全屏（优先级辅助判断，不对外输出状态）就以它为准**；
+/// 否则以名单顺序中先识别到的那个窗口为准（同一程序多个窗口按 EnumWindows 顺序）。
+/// 名单未启用或没有对应窗口时返回 None，调用方回落到前台窗口。
+/// 注意：这里的全屏只是选择目标的辅助信号，与 `/activity` 对外输出的真实全屏状态是两回事，
+/// 但底层都使用 `fps_window` 的几何判定。
+pub fn fps_target_window() -> Option<(HWND, u32)> {
+    let cfg = config();
+    if !cfg.enabled || cfg.lists.is_empty() {
+        return None;
+    }
+    // 名单顺序：列表顺序 → 程序顺序（先加入的优先）
+    let mut rank: HashMap<String, usize> = HashMap::new();
+    let mut next = 0usize;
+    for l in &cfg.lists {
+        for e in &l.exe {
+            rank.entry(e.to_ascii_lowercase()).or_insert_with(|| {
+                let r = next;
+                next += 1;
+                r
+            });
+        }
+    }
+    if rank.is_empty() {
+        return None;
+    }
+    let names = enumerate()?;
+
+    struct State<'a> {
+        names: &'a HashMap<u32, String>,
+        rank: &'a HashMap<String, usize>,
+        order: usize,
+        best: Option<(bool, usize, usize, HWND, u32)>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> i32 {
+        unsafe {
+            let state = &mut *(lparam as *mut State);
+            if IsWindowVisible(hwnd) == 0
+                || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0
+            {
+                return 1;
+            }
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            ) == 0
+                && cloaked != 0
+            {
+                return 1;
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect) == 0
+                || rect.right <= rect.left
+                || rect.bottom <= rect.top
+            {
+                return 1;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 {
+                return 1;
+            }
+            let Some(exe) = state.names.get(&pid) else {
+                return 1;
+            };
+            let Some(&exe_rank) = state.rank.get(&exe.to_ascii_lowercase()) else {
+                return 1;
+            };
+            let order = state.order;
+            state.order += 1;
+            // 全屏只用于选目标：内部复用窗口几何判定，不写进 activity 状态输出。
+            let fullscreen = crate::fps_window::is_fullscreen_window(hwnd);
+            let candidate = (fullscreen, exe_rank, order, hwnd, pid);
+            let better = match state.best {
+                None => true,
+                Some((bf, br, bo, _, _)) => (!fullscreen, exe_rank, order) < (!bf, br, bo),
+            };
+            if better {
+                state.best = Some(candidate);
+            }
+            1
+        }
+    }
+    let mut state = State {
+        names: &names,
+        rank: &rank,
+        order: 0,
+        best: None,
+    };
+    unsafe { EnumWindows(Some(each), (&raw mut state) as isize) };
+    state.best.map(|(_, _, _, hwnd, pid)| (hwnd, pid))
 }
 
 type Processes = HashMap<u32, String>;
@@ -631,5 +740,13 @@ mod tests {
         assert_eq!(out["lists"]["test"]["running"], false);
         // 测试进程没有窗口，前台进程不在窗口集合里，只能返回未知。
         assert_eq!(out["lists"]["test"]["foreground"], Value::Null);
+    }
+    #[test]
+    fn fps_candidate_priority_prefers_fullscreen_then_list_order() {
+        // 名单顺序 0 先于 1；非全屏时先识别到的为准；任一个全屏则全屏优先。
+        assert_eq!(pick_fps_candidate(&[(false, 1, 0), (false, 0, 1)]), Some(1));
+        assert_eq!(pick_fps_candidate(&[(false, 0, 0), (true, 2, 1)]), Some(1));
+        assert_eq!(pick_fps_candidate(&[(true, 3, 0), (true, 1, 1)]), Some(1));
+        assert_eq!(pick_fps_candidate(&[]), None);
     }
 }

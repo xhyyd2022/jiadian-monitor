@@ -1,4 +1,4 @@
-# FPS 独立可选扩展（1.1.0）
+# FPS 独立可选扩展（1.1.1）
 
 FPS 有独立开关、字段字典、申请入口、页面回调和一次性快照。`/metrics`、`/advanced`、`/advanced/schema` 和原始传感器导出保持原样。`advanced-request` 的 `all` 仅覆盖原始传感器。面板高刷控制小屏刷新上限，与被测应用的帧率无关。
 
@@ -9,7 +9,8 @@ FPS 有独立开关、字段字典、申请入口、页面回调和一次性快�
 - `settings.ini` 的 `[app]` 下，`fps_enabled=0` 和 `fps_admin=0` 均为默认值。只查看字段或窗口几何状态时无须开启或下载。
 - 普通权限下按需启动一个采集器。缺少 ETW 权限时，可由管理员将用户加入 Performance Log Users，注销后重新登录。受保护的进程或以其他身份运行的程序可能没有完整数据。
 - 管理员模式只对已校验的 PresentMon 请求 UAC。当前实现每次授权采集 **15 秒**，期间使用临时 CSV，正常收尾后清理。取消、启动失败或限时结束后不自动反复请求授权。需要持续监测时使用普通权限方案。出错后查看设置页「重新检测」，排除原因后关闭再开启采集。
-- 采集器接收多个进程的帧记录，后端只发布当前前台 PID 的主交换链。完整快照可能包含进程文件名、PID 和交换链地址，分享前请检查。未读取窗口标题。
+- 采集器接收多个进程的帧记录。实时目标窗口按「程序检测」名单优先：多个名单窗口同时存在时以**先识别到的（名单顺序）**为准；任一名单窗口处于全屏时以全屏窗口为准；名单未启用或没有对应窗口时回落到前台窗口。窗口化程序同样可取帧率，多进程程序（浏览器 / Electron / WebView2 等）会把窗口进程及其 GPU/渲染子进程提交的帧合并到该窗口。
+- **两个全屏判断不要混用**：目标选择用的「全屏优先」只是内部优先级辅助信号，不对外输出；`/activity` 的 `isFullscreen`（及 `/fps/window` 的窗口状态）才是对外状态。两者共用几何判定代码，`fullscreen_unknown` 表示仅几何判定且缺少 PresentMode 证据。完整快照可能包含进程文件名、PID 和交换链地址，分享前请检查。未读取窗口标题。
 
 ## 独立 API
 
@@ -20,7 +21,7 @@ FPS 有独立开关、字段字典、申请入口、页面回调和一次性快�
 | `POST /fps` | 发送 `{"fields":["displayedFps","isFullscreen"]}`，示例返回 `{"displayedFps":59.8,"isFullscreen":true}`。只有点名字段，没有传感器数组。 |
 | `GET /fps/schema` | 返回以字段名为键的字典。每项含 `type`、`unit`、`description`、`condition`。 |
 | `GET /fps/snapshot` | 获取全字段 JSON。设置中的「导出 FPS JSON」使用同一生成逻辑。 |
-| `GET /fps/window` | 读取当前前台窗口 `state` 和序号 `seq`。 |
+| `GET /fps/window` | 读取当前**目标窗口**（名单优先，规则见上）的 `state` 和序号 `seq`。 |
 | `POST /fps/window` | 发送 `{"since":12}` 获取序号大于 12 的 `events`。保存响应的 `seq` 供下一轮使用。 |
 
 字段名区分大小写。`fields` 为 1 到 128 个已知名称，空数组、未知字段、`all` 和额外的传感器选择条件返回 HTTP 400。未授权来源返回 403。`panel` 为本地注入脚本附带的会话编号，普通调用者省略。已暂停或过期的会话返回 `{"paused":true}`。
@@ -73,7 +74,8 @@ else window.addEventListener('jiadian-groups-ready', connect, { once: true });
 
 只关心状态时省略 `fps` 和 `onData`。相同组名再次订阅会替换旧组。每组独立维护字段和事件游标。本地注入脚本先按字段字典过滤拼写错误，整页声明和所有可见组每轮只发一个 `POST /fps`。整页回调和各组回调都只收到各自申请的字段。窗口变化通道按每秒一次独立轮询，与数值请求错开启动，按顺序回放期间记录的变化。第一次、恢复可见或游标过期时，`initial` 为 true。离屏 WebView 正常工作时也可能处于隐藏状态，因此组的可见性由素材显式控制。
 
-窗口状态包含 `pid`、`isFullscreen`、`windowMode`、`confidence`。后端约每 150 毫秒检查一次，最近 64 次不同状态可回放。`reset=true` 时使用最新 `state` 重新同步，否则按顺序处理 `events[].state` 和 `events[].seq`。短于采样间隔的变化可能漏掉。
+窗口状态包含目标窗口的 `pid`、`isFullscreen`、`windowMode`、`confidence`。后端约每 150 毫秒检查一次，最近 64 次不同状态可回放。
+这里的窗口状态描述的是 **FPS 目标窗口**（按程序名单优先、多个名单窗口时全屏优先或先识别到者优先）；它不改变 `/activity` 对外输出的真实全屏状态。两者底层几何规则一致，但用途不同。`reset=true` 时使用最新 `state` 重新同步，否则按顺序处理 `events[].state` 和 `events[].seq`。短于采样间隔的变化可能漏掉。
 
 | windowMode | isFullscreen | 判据与局限 |
 |---|---|---|
@@ -83,7 +85,7 @@ else window.addEventListener('jiadian-groups-ready', connect, { once: true });
 | `exclusive` | true | 全屏几何结合 Hardware Legacy Flip 或 Legacy Copy 路径推断，置信度中等。 |
 | `unknown` | null | 无有效前台窗口、正在切换、几何不明确或最大化边框等情况。建议保留当前布局。 |
 
-仅订阅窗口变化时，若希望进一步区分全屏类型，可同时申请 `PresentMode` 并开启采集。多交换链、全屏优化或窗口切换可能影响推断。外部推断不能代替程序对自己的交换链查询 `GetFullscreenState`。
+仅订阅窗口变化时，若希望进一步区分目标窗口的全屏类型，可同时申请 `PresentMode` 并开启采集；窗口化多进程程序的目标窗口本身可能不提交帧，其子进程的 PresentMode 不会自动归属到窗口状态。多交换链、全屏优化或窗口切换可能影响推断。外部推断不能代替程序对自己的交换链查询 `GetFullscreenState`。
 
 ## 性能取舍与实测
 
@@ -115,7 +117,7 @@ else window.addEventListener('jiadian-groups-ready', connect, { once: true });
 
 - `presentedFps` 表示提交帧率，含未显示的提交。同一提交对应多次显示时按相同提交时间去重。
 - `displayedFps` 表示显示变化帧率。生成帧取决于应用、驱动和实际显示路径。
-- `pid`、`isFullscreen`、`windowMode`、`confidence` 来自窗口判定。
+- `pid`、`isFullscreen`、`windowMode`、`confidence` 来自目标窗口判定（名单窗口优先，窗口化多进程会合并子进程提交的帧）。
 
 下面 83 个原始字段是不同输出格式和可选参数的并集。默认采集实测表头有 40 列。旧格式字段、互斥时间格式和依赖应用插桩的列在当前快照中可能为空。逐字段类型、单位、说明和生效条件以 `GET /fps/schema` 为准。
 

@@ -116,9 +116,11 @@ fn start(c: &mut Capture) {
     if let Err(e) = thread::Builder::new()
         .name("fps-capture".into())
         .spawn(move || {
-            let mut csv = fps_csv::Collector::default();
+            let mut csv = fps_csv::WindowCollector::default();
             let mut next = Instant::now();
-            let mut pid = fps_window::foreground();
+            let mut refresh = Instant::now();
+            let mut window_pid = fps_window::foreground();
+            let mut allowed = fps_window::process_tree(window_pid);
             let result = fps_process::run(
                 admin,
                 || {
@@ -127,18 +129,22 @@ fn start(c: &mut Capture) {
                 },
                 |line| {
                     let now = Instant::now();
-                    if now >= next {
-                        pid = fps_window::foreground();
+                    // 目标窗口与其子进程每秒刷新一次：窗口化程序由 GPU/渲染子进程提交帧，
+                    // 目标窗口进程本身往往没有 PresentMon 行。
+                    if now >= refresh {
+                        refresh = now + Duration::from_secs(1);
+                        window_pid = fps_window::foreground();
+                        allowed = fps_window::process_tree(window_pid);
                     }
-                    csv.push(line, pid, now);
+                    csv.push(line, &allowed, now);
                     if now < next {
                         return;
                     }
                     next = now + Duration::from_millis(100);
-                    let sample = csv.latest_sample(pid, now);
+                    let sample = csv.latest(&allowed, now);
                     let mut c = capture();
                     if epoch == c.epoch && c.wanted(now) {
-                        c.latest = sample.map(|(at, values)| (pid, at, values));
+                        c.latest = sample.map(|(_presenting, at, values)| (window_pid, at, values));
                         WAKE.notify_all();
                     }
                 },

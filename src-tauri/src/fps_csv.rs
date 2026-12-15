@@ -193,22 +193,32 @@ impl Header {
         Some(Self { columns, pid, address, v1_short })
     }
 
-    fn row(&self, mut cells: Vec<Cow<'_, str>>, pid: u32) -> Option<(u64, Map<String, Value>)> {
+    #[cfg(test)]
+    fn row(&self, cells: Vec<Cow<'_, str>>, pid: u32) -> Option<(u64, Map<String, Value>)> {
+        self.row_any(cells, |p| p == pid).map(|(_, address, row)| (address, row))
+    }
+
+    fn row_any(
+        &self,
+        mut cells: Vec<Cow<'_, str>>,
+        accept: impl Fn(u32) -> bool,
+    ) -> Option<(u32, u64, Map<String, Value>)> {
         // V1 缺少 ETW 数据且文件名含多个逗号时，不能只凭总列数判断格式。
         // 尝试两种宽度，用右侧对齐后的 PID 和地址确认，避免吞掉正文列。
         let application_first = self.columns.first().copied().flatten().is_some_and(|f| f.0 == "Application");
-        let (extra, address) = [Some(self.columns.len()), self.v1_short.then(|| self.columns.len() - 6)]
+        let (extra, pid, address) = [Some(self.columns.len()), self.v1_short.then(|| self.columns.len() - 6)]
             .into_iter().flatten().find_map(|width| {
                 let extra = cells.len().checked_sub(width)?;
                 if extra != 0 && !application_first { return None; }
                 let offset = |index| index + if index == 0 { 0 } else { extra };
-                if cells.get(offset(self.pid))?.parse::<u32>().ok()? != pid { return None; }
+                let pid = cells.get(offset(self.pid))?.parse::<u32>().ok()?;
+                if !accept(pid) { return None; }
                 let addr = cells.get(offset(self.address))?;
                 let address = match addr.strip_prefix("0x").or_else(|| addr.strip_prefix("0X")) {
                     Some(hex) => u64::from_str_radix(hex, 16).ok()?,
                     None => addr.parse::<u64>().ok()?,
                 };
-                Some((extra, address))
+                Some((extra, pid, address))
             })?;
         if extra != 0 {
             // 官方 %s 不转义文件名内的逗号，其他列均不含逗号。从右侧对齐。
@@ -220,7 +230,7 @@ impl Header {
             let field = column.as_ref()?;
             Some((field.0.to_owned(), parse(field, &cell)?))
         }).collect();
-        Some((address, row))
+        Some((pid, address, row))
     }
 }
 
@@ -277,12 +287,14 @@ impl Rate {
 }
 
 #[derive(Default)]
+#[cfg(test)]
 pub struct Collector {
     pid: u32,
     header: Option<Header>,
     chains: BTreeMap<u64, Chain>,
 }
 
+#[cfg(test)]
 impl Collector {
     pub fn push(&mut self, line: &str, pid: u32, now: Instant) {
         if pid != self.pid {
@@ -332,6 +344,63 @@ impl Collector {
         p.insert(&mut result, "presentedFps");
         d.insert(&mut result, "displayedFps");
         Some((last, Value::Object(result)))
+    }
+}
+
+/// 面向「多个候选进程（窗口进程 + 其子进程）」的采集器。
+///
+/// 浏览器 / Electron / WebView2 等窗口化程序常由 GPU 子进程提交帧：
+/// 窗口属于主进程，PresentMon 行却来自子进程。这里按进程树收集全部候选，
+/// 再选当前最活跃的链，避免只按前台窗口 PID 匹配而拿不到帧率。
+#[derive(Default)]
+pub struct WindowCollector {
+    header: Option<Header>,
+    chains: BTreeMap<(u32, u64), Chain>,
+}
+
+impl WindowCollector {
+    pub fn push(&mut self, line: &str, allowed: &std::collections::HashSet<u32>, now: Instant) {
+        if line.len() > MAX_LINE { return; }
+        let line = line.trim().trim_start_matches('\u{feff}');
+        let Some(cells) = split(line) else { return; };
+        if line.contains("ProcessID") && cells.iter().any(|s| s == "ProcessID") {
+            self.header = Header::new(&cells);
+            self.chains.clear();
+            return;
+        }
+        if allowed.is_empty() { return; }
+        let Some((pid, address, row)) = self.header.as_ref().and_then(|h| h.row_any(cells, |p| allowed.contains(&p))) else { return; };
+        let key = (pid, address);
+        if self.chains.len() >= MAX_CHAINS && !self.chains.contains_key(&key) {
+            let oldest = self.chains.iter().min_by_key(|(_, c)| c.samples.back().map(|s| s.at)).map(|(k, _)| *k);
+            if let Some(k) = oldest { self.chains.remove(&k); }
+        }
+        self.chains.entry(key).or_default().push(row, now);
+    }
+
+    /// 在候选进程里挑最活跃的一条链，返回 (提交帧的进程号, 最近帧时间, 字段)。
+    pub fn latest(
+        &self,
+        allowed: &std::collections::HashSet<u32>,
+        now: Instant,
+    ) -> Option<(u32, Instant, Value)> {
+        if allowed.is_empty() { return None; }
+        let best = self.chains.iter().filter_map(|(&(pid, address), chain)| {
+            if !allowed.contains(&pid) { return None; }
+            let last = chain.samples.back()?.at;
+            if !fresh(last, now) { return None; }
+            let (mut p, mut d) = (Rate::default(), Rate::default());
+            for s in chain.samples.iter().rev().take_while(|s| fresh(s.at, now)) {
+                p.add(s.presented);
+                d.add(s.displayed);
+            }
+            Some(((d.count, p.count, last, address), pid, chain, p, d))
+        }).max_by_key(|c| c.0);
+        let ((_, _, last, _), pid, chain, p, d) = best?;
+        let mut result = chain.latest.clone();
+        p.insert(&mut result, "presentedFps");
+        d.insert(&mut result, "displayedFps");
+        Some((pid, last, Value::Object(result)))
     }
 }
 
@@ -687,5 +756,29 @@ mod tests {
         let datetime = "2026-12-14 12:34:56.123456789";
         assert_eq!(parse(field, datetime), Some(json!(datetime)));
         assert_eq!(parse(field, "1.25"), Some(json!(1.25)));
+    }
+    #[test]
+    fn window_collector_picks_most_active_child_presenter_and_respects_allowed() {
+        let now = Instant::now();
+        let mut wc = WindowCollector::default();
+        let header = "Application,ProcessID,SwapChainAddress,TimeInMs,MsBetweenPresents,MsBetweenDisplayChange";
+        wc.push(header, &Default::default(), now);
+        let allowed: std::collections::HashSet<u32> = [10u32, 20].into_iter().collect();
+        // 窗口主进程 10 不提交帧；GPU 子进程 20 以 6.9ms 间隔提交。
+        for i in 0..8 {
+            let t = 100 + i * 7;
+            wc.push(&format!("app.exe,20,0xA,{t},6.9,6.9"), &allowed, now);
+        }
+        let (pid, _, v) = wc.latest(&allowed, now).expect("child presenter");
+        assert_eq!(pid, 20);
+        assert!((v["presentedFps"].as_f64().unwrap() - 144.9).abs() < 3.0);
+        // 只允许主进程时不得把子进程的帧算到主进程。
+        let only_root: std::collections::HashSet<u32> = [10u32].into_iter().collect();
+        assert!(wc.latest(&only_root, now).is_none());
+        // 切到另一个候选窗口：旧窗口的行被忽略。
+        let other: std::collections::HashSet<u32> = [30u32].into_iter().collect();
+        wc.push("other.exe,30,0xB,100,16.7,16.7", &other, now);
+        wc.push("other.exe,30,0xB,117,16.7,16.7", &other, now);
+        assert!(wc.latest(&other, now).is_some());
     }
 }

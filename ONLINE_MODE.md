@@ -113,7 +113,7 @@ struct OnlineSource {
 - 不给 panel WebView2 增加 Tauri capability（远程 origin 不应能调 Tauri IPC）。
 - 8766 控制类接口收紧：`POST /app/show`、`POST /app/quit` 仅在
   「无 Origin 头」或「Origin: null」时执行，其他 Origin 返回 403；数据类
-  `/metrics`、`/units`、`/peripherals`、`/themes` 等保持 `Access-Control-Allow-Origin: *`。
+  `/metrics`、`/units`、`/peripherals`、`/themes`、`/activity` 等保持 `Access-Control-Allow-Origin: *`；`/fps*` 允许当前激活素材的来源自行 `POST /fps` 申请（只读字典完全开放）。
   （页面自取只需要数据类接口。）
 - 不添加 `--disable-web-security`；不修改 WebView2 既有启动参数。
 - 在线 URL 只允许 https / 本机与局域网私有 http（见 §2）；保存时校验，加载前再校验一次。

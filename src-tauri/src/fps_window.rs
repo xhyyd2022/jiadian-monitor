@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 use windows_sys::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::{CloseHandle, ERROR_NO_MORE_FILES, GetLastError, HWND, INVALID_HANDLE_VALUE, RECT},
     Graphics::{
         Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow},
@@ -32,7 +32,8 @@ fn shell_class(name: &[u16]) -> bool {
     .any(|class| name.iter().copied().eq(class.encode_utf16()))
 }
 
-fn current() -> Option<(HWND, u32)> {
+/// 前台窗口（旧语义，作为名单无窗口时的回落）。
+fn foreground_current() -> Option<(HWND, u32)> {
     let mut pid = 0;
     let mut class = [0u16; 256];
     let mut cloaked = 0u32;
@@ -69,8 +70,128 @@ fn current() -> Option<(HWND, u32)> {
     }
 }
 
+/// 是否可作为 FPS 目标窗口：可见、非壳层/桌面、未 cloaked，且 PID 匹配。
+fn valid_window(hwnd: HWND, pid: u32) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut class = [0u16; 256];
+    let mut cloaked = 0u32;
+    unsafe {
+        if hwnd == GetDesktopWindow()
+            || hwnd == GetShellWindow()
+            || IsWindowVisible(hwnd) == 0
+        {
+            return false;
+        }
+        let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        if len <= 0 || shell_class(&class[..len as usize]) {
+            return false;
+        }
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        ) < 0
+            || cloaked != 0
+        {
+            return false;
+        }
+    }
+    let mut actual = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut actual) };
+    actual == pid && pid != 0
+}
+
+/// FPS 实际观察的窗口：**程序名单里的窗口优先**（前台优先，否则名单中
+/// 未最小化且最大的可见窗口）；名单未启用或没有对应窗口时回落到前台窗口。
+fn current() -> Option<(HWND, u32)> {
+    if let Some((hwnd, pid)) = crate::activity::fps_target_window() {
+        if valid_window(hwnd, pid) {
+            return Some((hwnd, pid));
+        }
+    }
+    foreground_current()
+}
+
+/// 仅供优先级选择使用的“几何全屏”判断：客户端区域与所在显示器一致且不带标题栏/边框。
+/// 与 `/activity` 输出的真实全屏状态共享同一套几何规则，但不读取 PresentMode、不对外返回状态。
+pub fn is_fullscreen_window(hwnd: HWND) -> bool {
+    let Some(g) = geometry(hwnd) else {
+        return false;
+    };
+    matches!(
+        classify(g, 0, None),
+        Mode::FullscreenUnknown | Mode::Borderless | Mode::Exclusive
+    )
+}
+
+/// 当前目标窗口的进程号。
 pub fn foreground() -> u32 {
     current().map_or(0, |(_, pid)| pid)
+}
+
+/// 根进程及其全部子进程：浏览器 / Electron / WebView2 的帧通常由 GPU 子进程提交。
+pub fn process_tree(root: u32) -> std::collections::HashSet<u32> {
+    use std::collections::{HashMap, HashSet};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut out = HashSet::new();
+    if root == 0 {
+        return out;
+    }
+    let mut rows: Vec<(u32, u32)> = Vec::new();
+    let mut session = 0u32;
+    unsafe {
+        if windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
+            std::process::id(),
+            &mut session,
+        ) == 0
+        {
+            return out;
+        }
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(snap, &mut entry);
+        while ok != 0 {
+            let mut sid = 0u32;
+            if entry.th32ProcessID != 0
+                && windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(entry.th32ProcessID, &mut sid) != 0
+                && sid == session
+            {
+                rows.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            }
+            ok = Process32NextW(snap, &mut entry);
+        }
+        let complete = GetLastError() == ERROR_NO_MORE_FILES;
+        CloseHandle(snap);
+        if !complete {
+            return out;
+        }
+    }
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (pid, parent) in rows {
+        children.entry(parent).or_default().push(pid);
+    }
+    let mut stack = vec![root];
+    while let Some(pid) = stack.pop() {
+        if !out.insert(pid) {
+            continue;
+        }
+        if let Some(list) = children.get(&pid) {
+            stack.extend(list.iter().copied());
+        }
+    }
+    out
 }
 
 struct Geometry {
@@ -336,5 +457,12 @@ mod tests {
             assert_eq!(result["windowMode"], name);
             assert!(result["confidence"].is_string());
         }
+    }
+    #[test]
+    fn process_tree_contains_self_and_is_empty_for_zero() {
+        let me = std::process::id();
+        let tree = process_tree(me);
+        assert!(tree.contains(&me), "own process must be in its tree");
+        assert!(process_tree(0).is_empty());
     }
 }

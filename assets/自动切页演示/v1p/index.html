@@ -88,7 +88,7 @@
   .slb { position: absolute; left: 8px; top: 6px; font-size: 11px; color: #93a4bd; }
   .sv  { position: absolute; right: 8px; top: 20px; font-size: 17px; font-weight: 700;
          color: #e6eefb; line-height: 1; font-variant-numeric: tabular-nums; }
-  .sm { position: absolute; left: 8px; top: 20px; width: 78px; font-size: 11px;
+  .sm { position: absolute; left: 8px; top: 22px; width: 78px; font-size: 11px;
         color: #cfe0f5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   .chart { position: absolute; left: 12px; top: 100px; width: 296px; height: 24px;
@@ -194,6 +194,9 @@
 <script>
 (function () {
   var API = "http://127.0.0.1:8766";
+  // 多状态校验：?state=desk|game|bg 强制进入状态，不依赖接口，便于逐状态截图/校准。
+  var forcedState = new URLSearchParams(location.search).get("state");
+  if (forcedState !== "desk" && forcedState !== "game" && forcedState !== "bg") forcedState = null;
   var $ = function (id) { return document.getElementById(id); };
   function setText(id, value) {
     var el = $(id);
@@ -362,6 +365,26 @@
     chip(state.label, state.tone);
   }
 
+  function applyForced() {
+    if (!forcedState) return;
+    show(forcedState);
+    if (forcedState === "game") {
+      chip("帧率模式", "game");
+      setText("fpsBig", "144");
+      setText("fpsPresented", "143");
+      setText("fpsSub", "呈现 143.0 · 帧时间 6.9 ms");
+      setText("modeText", "Composed: Flip");
+      setText("fpsHint", "每秒刷新 · displayedFps / presentedFps / 帧时间");
+    } else if (forcedState === "bg") {
+      setText("deskState", "后台运行");
+      setText("bgNames", "示例程序");
+      chip("后台运行", "bg");
+    } else {
+      setText("deskState", "桌面");
+      chip("桌面", "off");
+    }
+  }
+
   var busy = false;
   function poll() {
     if (busy) return;
@@ -374,7 +397,7 @@
       .catch(function () { clearTimeout(timer); chip("接口不可用", "off"); })
       .then(function () { busy = false; setTimeout(poll, 1000); });
   }
-  poll();
+  if (forcedState) applyForced(); else poll();
 })();
 </script>
 
