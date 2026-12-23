@@ -6,6 +6,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon, addCollection } from "@iconify/vue";
 import { useSettings } from "./composables/useSettings";
 import { useOnline, urlFor, usesAdvanced } from "./composables/useOnline";
+import { useThemes, type Theme } from "./composables/useThemes";
 import { hasExt, extTitle } from "./extFlags";
 import { useAppearance } from "./composables/useAppearance";
 import {
@@ -75,31 +76,6 @@ function goPage(id: string) {
   if (page.value === "materials") void refreshOnline();
 }
 
-interface ThemeVariant {
-  /** 归类标签：`v1p`（320×170）/ `v2`（320×240）/ `any` */
-  tag: string;
-  /** 相对 `assets/` 的页面路径，如 `玻璃拟态/v2/index.html` */
-  page: string;
-  width: number | null;
-  height: number | null;
-  advanced: boolean;
-  fps: boolean;
-  activity: boolean;
-}
-interface Theme {
-  /** 主题名 = `assets/` 下的文件夹名（可中文） */
-  name: string;
-  /** 默认页面（后端给的第一个变体） */
-  page: string;
-  /** 各尺寸变体 */
-  variants: ThemeVariant[];
-  /** 任一变体使用进阶数据（原始传感器） */
-  advanced: boolean;
-  /** 任一变体申请 FPS 扩展 */
-  fps: boolean;
-  /** 任一变体读取程序检测状态 */
-  activity: boolean;
-}
 /** 一台设备（本地物理枚举 + GUI 状态富化） */
 interface DeviceEntry {
   serial: string | null;
@@ -496,10 +472,11 @@ function barWidth(m: BasicMetric | null): string {
   return `${Math.max(0, Math.min(100, v))}%`;
 }
 // ---------------- 面板下发 ----------------
-const themes = ref<Theme[]>([]);
+const { themes, loadThemes: fetchThemes, loadAssetsDir } = useThemes();
 const selected = ref("");
+/** 最近一次成功下发的本地素材（后端 last-material.toml，只保留一条） */
+const lastMaterial = ref<{ tag: string; name: string } | null>(null);
 const htmlPath = ref("");
-const assetsDir = ref("");
 const renderMsg = ref("");
 const running = ref(false);
 const busy = ref(false);
@@ -778,7 +755,7 @@ watch(onlineSources, (list) => {
 /// 只看 localStorage：启动时下拉会自动落到第一项，那不算用户选择。
 function hadPickedBefore(mode: "local" | "online"): boolean {
   if (mode === "local") {
-    return !!(getLastTheme(selTag.value) || localStorage.getItem("jiadian.lastTheme"));
+    return !!(lastMaterial.value?.name || legacyLastTheme(selTag.value));
   }
   return !!localStorage.getItem("jiadian.lastOnline");
 }
@@ -821,12 +798,30 @@ async function setMode(mode: "local" | "online") {
   }
 }
 
-/** 每尺寸记住上次用的主题（170 / 240 各一份） */
-function getLastTheme(tag: string): string {
-  return localStorage.getItem(`jiadian.lastTheme.${tag}`) || "";
+/** 旧版 localStorage 素材记录：仅用于一次性迁移，随后清理。 */
+function legacyLastTheme(tag: string): string {
+  return localStorage.getItem(`jiadian.lastTheme.${tag}`) || localStorage.getItem("jiadian.lastTheme") || "";
 }
-function setLastTheme(tag: string, name: string): void {
-  localStorage.setItem(`jiadian.lastTheme.${tag}`, name);
+function clearLegacyThemeHistory(): void {
+  try {
+    localStorage.removeItem("jiadian.lastTheme");
+    localStorage.removeItem("jiadian.lastTheme.v1p");
+    localStorage.removeItem("jiadian.lastTheme.v2");
+  } catch {
+    /* 忽略存储异常 */
+  }
+}
+/** 读取唯一一条素材记录（后端文件，覆盖写入，不累积历史）。 */
+async function loadLastMaterial(): Promise<void> {
+  try {
+    const v = await withTimeout(invoke<{ tag: string; name: string } | null>("last_material_get"), 3000, "读取素材记录");
+    if (v && typeof v.tag === "string" && typeof v.name === "string" && v.name) {
+      lastMaterial.value = { tag: v.tag, name: v.name };
+      clearLegacyThemeHistory();
+    }
+  } catch (e) {
+    logEvent(`读取素材记录失败：${e}`);
+  }
 }
 /** 上次用的设备（SN）——下次启动默认选它 */
 function getLastDevice(): string {
@@ -947,16 +942,16 @@ async function repairLocalApi() {
 
 /// 弹窗标题：把"没装"和"装了但没跑"分开说清楚
 function srcTitle(s: LhwsState | null): string {
-  if (!s) return "LibreHardwareService 不可用";
+  if (!s) return "硬件检测组件不可用";
   switch (s.status) {
     case "notInstalled":
-      return "未安装 LibreHardwareService";
+      return "还没安装硬件检测组件";
     case "stopped":
-      return "LibreHardwareService 已停止";
+      return "硬件检测组件未运行";
     case "starting":
-      return "LibreHardwareService 数据未就绪";
+      return "正在准备硬件数据…";
     default:
-      return "LibreHardwareService 不可用";
+      return "硬件检测组件不可用";
   }
 }
 
@@ -965,13 +960,13 @@ function srcTip(s: LhwsState | null): string {
   if (!s) return "";
   switch (s.status) {
     case "notInstalled":
-      return "CPU / GPU / 内存 / 温度 / 风扇这些指标靠它提供，现在读不到。点「一键安装」即可恢复（会弹一次 UAC）。";
+      return "需要它来读取 CPU、显卡、温度和风扇数据。点「一键安装」就行，期间点「是」授权即可。";
     case "stopped":
-      return "组件装好了，但它的服务进程没在运行 —— 常见原因是开机时它与网卡初始化撞车而退出，之后不会被自动拉起。点「重新启动」即可恢复（会弹一次 UAC）。";
+      return "组件已装好但没启动。点「重新启动」恢复，期间点「是」授权即可。";
     case "starting":
-      return "服务进程已经起来了，但还没发布数据（初始化通常 5~7 秒）。先稍等几秒「重新检测」；一直不行就「重新启动」。";
+      return "组件刚启动，通常需要 5~7 秒准备数据。稍等后点「重新检测」，不行再点「重新启动」。";
     default:
-      return "读不到它的运行状态，可以先「重新检测」，或直接「重新启动」（会弹一次 UAC）。";
+      return "暂时读不到组件状态，点「重新检测」或「重新启动」试试。";
   }
 }
 
@@ -1088,9 +1083,8 @@ function blockEvt(e: Event) {
 }
 async function loadThemes(token: number): Promise<boolean> {
   try {
-    const next = await withTimeout(invoke<Theme[]>("list_themes"), 15000, "读取主题");
+    const next = await fetchThemes();
     if (!intent.current(token)) return false;
-    themes.value = next;
     if (!selected.value || !next.some((x) => x.name === selected.value)) {
       selected.value = next.find((x) => resolvePage(x))?.name || next[0]?.name || "";
     }
@@ -1191,8 +1185,13 @@ async function startRender(token: number) {
   runningKey.value = runningMode.value === "local" ? `local:${material}` : `online:${onlineId}`;
   curTag.value = tag;
   if (themeMode.value === "local") {
-    setLastTheme(tag, material);
-    localStorage.setItem("jiadian.lastTheme", material);
+    lastMaterial.value = { tag, name: material };
+    try {
+      await invoke("last_material_set", { tag, name: material });
+    } catch (e) {
+      logEvent(`保存素材记录失败：${e}`);
+    }
+    clearLegacyThemeHistory();
   } else {
     localStorage.setItem("jiadian.lastOnline", onlineId);
   }
@@ -1552,7 +1551,7 @@ async function onDeviceChange(): Promise<void> {
     if (!intent.current(token)) return;
     const tag = selTag.value;
     if (tag !== curTag.value) {
-      const last = getLastTheme(tag);
+      const last = lastMaterial.value?.tag === tag ? lastMaterial.value.name : "";
       selected.value = last && themes.value.some((x) => x.name === last && resolvePage(x))
         ? last : themes.value.find((x) => resolvePage(x))?.name || "";
     }
@@ -1567,7 +1566,8 @@ async function boot(token: number) {
   await resolveDevSize(token);
   if (!intent.current(token)) return;
   const tag = selTag.value;
-  const saved = getLastTheme(tag) || localStorage.getItem("jiadian.lastTheme") || "";
+  let saved = lastMaterial.value?.tag === tag ? lastMaterial.value.name : "";
+  if (!saved) saved = legacyLastTheme(tag);
   const pick = saved && themes.value.some((x) => x.name === saved && resolvePage(x))
     ? saved : themes.value.find((x) => resolvePage(x))?.name || "";
   if (!pick) { logEvent(`没有可用于 ${tag} 的主题`); return; }
@@ -1582,6 +1582,8 @@ onMounted(async () => {
   // 先读设置（`settings.ini`）：主题、单位、帧率档位、静默启动都在里面，后面 boot() 要用
   await loadSettings();
   if (appDisposed) return;
+  await loadLastMaterial();
+  if (appDisposed) return;
   // 窗口主题不在这里设：`useSettings` 里有 watch(theme) 会跟着变（含初始化那次），
   // 这里再调一次只会多一次 IPC。
   loadAutostart();
@@ -1593,7 +1595,7 @@ onMounted(async () => {
   if (appDisposed) return;
   refresh();
   void pollSession();
-  assetsDir.value = (await withTimeout(invoke<string | null>("assets_dir"), 3000, "素材目录").catch(() => null)) || "";
+  await loadAssetsDir();
   if (appDisposed) return;
   if (intent.current(initialToken)) {
     try { await boot(initialToken); }
@@ -1614,15 +1616,17 @@ onMounted(async () => {
     if (document.visibilityState === "visible") void refresh();
   }, 1000);
   // 窗口尺寸日志：启动记一次；拖动停下 600ms 后记一次（供回写 tauri.conf.json）
-  logWindowSize("启动");
-  appWindow
-    .onResized(() => {
-      if (resizeTimer) clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(() => logWindowSize("拖动后"), 600);
-    })
-    .then((u) => {
-      unlistenResize = u;
-    });
+  if (import.meta.env.DEV) {
+    logWindowSize("启动");
+    appWindow
+      .onResized(() => {
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = window.setTimeout(() => logWindowSize("拖动后"), 600);
+      })
+      .then((u) => {
+        unlistenResize = u;
+      });
+  }
   // 订阅预览通道：之后 Rust 每帧把 PNG 原始字节直接推过来（不走事件，避免逐帧 eval）
   invoke("preview_subscribe", { channel: previewCh }).catch(() => {
     logEvent("预览通道订阅失败");
@@ -1815,7 +1819,7 @@ onUnmounted(() => {
                   </div>
                   <div v-else-if="!onlineSources.length" class="online-state">
                     <p class="os-title">还没有在线素材</p>
-                    <p class="os-note">在线素材用网址显示，添加到「素材 → 在线素材」后回到这里即可选用。</p>
+                    <p class="os-note">去「素材 → 在线素材」添加网址后，就能在这里选用。</p>
                     <button type="button" class="os-link" @click="goOnlineMaterials">添加在线素材 ›</button>
                   </div>
                   <el-select
@@ -2090,7 +2094,7 @@ onUnmounted(() => {
 
     <el-dialog
       v-model="apiDlg"
-      :title="repairFailure ? '本机数据接口修复失败' : apiIssue?.status === 'reserved' ? 'Windows 已保留端口 8766' : '本机数据接口不可用'"
+      :title="repairFailure ? '修复失败' : apiIssue?.status === 'reserved' ? '数据通道被系统占用' : '数据通道不可用'"
       width="460px"
       :close-on-click-modal="false"
       :close-on-press-escape="!apiAction"
@@ -2098,10 +2102,9 @@ onUnmounted(() => {
     >
       <div class="api-message" role="status">
         <p v-if="repairFailure" class="hint bad" role="alert">{{ repairFailure }}</p>
-        <p v-else-if="apiAction === 'repair'">请在 Windows 提示中确认授权。重启 WinNAT 后将自动检测端口 8766。</p>
+        <p v-else-if="apiAction === 'repair'">请在系统弹窗中点「是」授权，完成后会自动重新检测。</p>
         <template v-else-if="apiIssue?.status === 'reserved'">
-          <p>面板无法获取实时数据。点击「一键修复」后，程序将临时申请一次管理员权限，重启 WinNAT 服务并重新检测。</p>
-          <p>重启服务可能短暂中断 WSL、Docker 等虚拟网络的连接。</p>
+          <p>系统暂时占用了数据通道（端口 8766），面板拿不到实时数据。点「一键修复」重启网络服务即可，可能会短暂影响 WSL、Docker 等虚拟网络。</p>
         </template>
         <p v-else>{{ apiIssue?.message }}</p>
       </div>
@@ -2146,11 +2149,10 @@ onUnmounted(() => {
       </div>
       <p v-if="srcMsg" class="hint">{{ srcMsg }}</p>
       <p class="hint">
-        当前状态：{{ srcState?.statusText }}（服务 {{ srcState?.serviceState }} · 数据
-        {{ srcState?.publishing ? "已发布" : "未发布" }}）
+        状态：{{ srcState?.statusText }}（数据{{ srcState?.publishing ? "正常" : "未就绪" }}）
       </p>
       <p class="hint">
-        第三方开源组件 {{ srcState?.version }}（{{ srcState?.license }}）·
+        组件：LibreHardwareService {{ srcState?.version }}（{{ srcState?.license }}）·
         <a @click="openSrcUrl(srcState?.source || '')">来源</a> ·
         <a @click="openSrcUrl(srcState?.licenseUrl || '')">许可</a>
       </p>

@@ -466,6 +466,16 @@ fn ensure_panel_webview(app: &AppHandle, url: &str, w: u32, h: u32) -> Result<()
 /// 换算表按**单位族**组织（容量 / 速率 / 温度 / 时长；功耗固定 W、不换算），跨族不换算
 /// （给容量声明速率 → 原样）。数值按目标单位取「合适的位数」（时长给 1~2 位、字节给 2 位、B 给整数），
 /// 素材自己的 `data-fmt` 仍可再决定显示小数位。
+static FPS_FIELDS_JSON: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    json!(
+        crate::fps::schema()
+            .as_object()
+            .map(|m| m.keys().collect::<Vec<_>>())
+            .unwrap_or_default()
+    )
+    .to_string()
+});
+
 fn pull_js() -> String {
     const JS: &str = r#"(function(){
 var MURL='__BASE__/metrics';
@@ -591,7 +601,7 @@ function pstatus(d){
 }
 function applyPeri(snap){
   // 请求失败（null）时保持上一轮读数，不要把整屏外设槽刷成「—」——
-  // 外设是 3 秒一轮的慢通道，偶发一次超时不该让画面闪空。
+  // 外设是 30 秒一轮的慢通道，偶发一次超时不该让画面闪空。
   if(!snap||typeof snap!=='object')return;
   var devs=Array.isArray(snap.devices)?snap.devices:[];
   var seen={},n={};
@@ -661,8 +671,16 @@ var t=setInterval(function(){
   if(typeof window.__setSlot!=='function')return;
   clearInterval(t);
   clearCpuLoads();
+  scan();
+  if(typeof MutationObserver==='function'&&document.documentElement){
+    new MutationObserver(function(){scan();}).observe(document.documentElement,{
+      subtree:true,
+      childList:true,
+      attributes:true,
+      attributeFilter:['data-unit','data-slot']
+    });
+  }
   (function p(){
-    scan();
     Promise.all([request(MURL),request(UURL),request(PURL)]).then(function(res){
       if(Array.isArray(res[0]))apply(res[0],res[1]);
       else clearCpuLoads();
@@ -712,7 +730,7 @@ var panelId=__PANEL__;
 })();"#;
     // 基址取「实际在听的回环地址」（IPv4 或 IPv6），不写死 127.0.0.1。
     JS.replace("/*__GROUPS__*/", include_str!("fps_groups.js"))
-        .replace("__FPS_FIELDS__", &json!(crate::fps::schema().as_object().unwrap().keys().collect::<Vec<_>>()).to_string())
+        .replace("__FPS_FIELDS__", FPS_FIELDS_JSON.as_str())
         .replace("__PANEL__", &json!(lifecycle().snapshot().session_id).to_string())
         .replace("__BASE__", &crate::api::base_url())
 }

@@ -154,13 +154,13 @@
 
     <div class="page" id="page-game">
       <div class="fps-panel">
-        <span class="fps-lb">显示帧率</span>
+        <span class="fps-lb">提交帧率</span>
         <span class="fps-v" id="fpsBig">—</span>
         <span class="fps-u">FPS</span>
         <span class="fps-sub" id="fpsSub">呈现 — · 帧时间 — ms</span>
       </div>
       <div class="side s1">
-        <span class="slb">呈现帧率</span>
+        <span class="slb">上屏帧率</span>
         <span class="sv" id="fpsPresented">—</span>
       </div>
       <div class="side s2">
@@ -271,9 +271,9 @@
     var pres = num(d && d.presentedFps);
     var frame = num(d && d.MsBetweenPresents);
     var mode = d && typeof d.PresentMode === "string" && d.PresentMode ? d.PresentMode : "";
-    var value = shown !== null ? shown : pres;
+    var value = pres !== null ? pres : shown;
     setText("fpsBig", value === null ? "—" : String(Math.round(value)));
-    setText("fpsPresented", pres === null ? "—" : pres.toFixed(0));
+    setText("fpsPresented", shown === null ? "—" : shown.toFixed(0));
     setText("fpsSub", "呈现 " + (pres === null ? "—" : pres.toFixed(1)) + " · 帧时间 " + (frame === null ? "—" : frame.toFixed(1)) + " ms");
     setText("modeText", mode || "—");
     if (value !== null) {
@@ -283,7 +283,7 @@
     bars();
     setText("fpsHint", value === null
       ? "暂无帧数据：前台程序未产生新画面"
-      : "每秒刷新 · displayedFps / presentedFps / 帧时间");
+      : "每秒刷新 · 提交帧率 / 上屏帧率 / 帧时间");
   };
   bars();
   setTimeout(function () {
@@ -374,7 +374,7 @@
       setText("fpsPresented", "143");
       setText("fpsSub", "呈现 143.0 · 帧时间 6.9 ms");
       setText("modeText", "Composed: Flip");
-      setText("fpsHint", "每秒刷新 · displayedFps / presentedFps / 帧时间");
+      setText("fpsHint", "每秒刷新 · 提交帧率 / 上屏帧率 / 帧时间");
     } else if (forcedState === "bg") {
       setText("deskState", "后台运行");
       setText("bgNames", "示例程序");

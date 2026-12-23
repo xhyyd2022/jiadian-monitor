@@ -356,8 +356,8 @@ onUnmounted(() => {
         <div class="online-body">
           <template v-if="sources.length">
             <p class="list-hint">
-              在线素材 = 一个网页地址；V1P 320×170 / V2 320×240 各一个 URL，至少填一种尺寸。
-              素材目录：<code>{{ dirLabel || "online/" }}</code>
+              填一个网页地址就能让小屏显示在线面板，V1P / V2 至少填一个。
+              位置：<code>{{ dirLabel || "online/" }}</code>
             </p>
             <p v-if="listMsg || error" class="msg" :class="{ bad: listBad || !!error, ok: !listBad && !error && !!listMsg }">
               {{ error && listMsg && !listBad ? `${listMsg}，但列表刷新失败，请手动刷新` : listMsg || error }}
@@ -406,7 +406,7 @@ onUnmounted(() => {
             <Icon :icon="error ? 'line-md:close-circle' : 'line-md:cloud-alt-download'" class="online-empty-ic" />
             <p class="online-empty-t">{{ error ? "读取在线素材失败" : "还没有在线素材" }}</p>
             <p class="online-empty-s">
-              {{ error || "在线素材是一个网页地址：V1P 320×170 / V2 320×240 各一个，至少填一种尺寸。" }}
+              {{ error || "填一个网页地址就能让小屏显示在线面板，V1P / V2 至少填一个。" }}
             </p>
             <el-button v-if="!error" type="primary" @click="startNew">
               <Icon icon="line-md:edit" /><span>新建在线素材</span>
@@ -434,11 +434,11 @@ onUnmounted(() => {
         </button>
         <div v-show="helpOpen" id="online-help-body" class="help-body">
           <ol class="notes">
-            <li>在线素材 = 一个在线页面的地址；V1P（320×170）与 V2（320×240）各一个 URL，可只填一个。</li>
-            <li>回「首页」，把主题切换卡切到「在线素材」，选择素材即自动下发；切换素材会自动切换；运行中点「停止」；未连接设备时先刷新设备。</li>
-            <li>在线页面需要自己从 <code>http://127.0.0.1:8766</code> 取数据（程序不注入取数脚本）。</li>
-            <li>在线页面是远程代码，只添加你信任的地址；不要填带账号密码的 URL。</li>
-            <li>保存 / 删除后列表与首页下拉会自动刷新；手改 <code>online/*.toml</code> 后点「刷新」重扫。</li>
+            <li>V1P（320×170）和 V2（320×240）各填一个网址，只填一个也可以。</li>
+            <li>保存后去「首页」，切到「在线素材」选中就能显示。</li>
+            <li>在线网页需要自己读取电脑数据（<code>http://127.0.0.1:8766</code>）。</li>
+            <li>只添加你信任的网址，不要填带账号密码的链接。</li>
+            <li>如果你手动改了 <code>online/</code> 里的文件，点「刷新」即可更新。</li>
           </ol>
         </div>
       </section>
@@ -545,9 +545,7 @@ onUnmounted(() => {
               <Icon icon="line-md:close-circle" /><span>{{ urlGroupError }}</span>
             </p>
             <p class="hint">
-              只接受 <code>https://</code>（任意站点）或 <code>http://</code> 的本机/局域网地址
-              （如 <code>http://192.168.1.10:3002/</code>）；不要带账号密码。
-              在线页面需自行从 <code>http://127.0.0.1:8766</code> 取数据。
+              公网请用 <code>https://</code>，局域网可用 <code>http://</code>（如 <code>http://192.168.1.10:3002/</code>），不要带账号密码。
             </p>
           </div>
         </el-form>

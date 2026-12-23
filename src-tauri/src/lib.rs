@@ -16,9 +16,11 @@ mod live_frame;
 mod lhws_install;
 mod source_lhws;
 mod logging;
+mod last_material;
 mod metrics;
 mod online;
 mod peripherals;
+mod process_util;
 mod units;
 
 /// 离屏面板 WebView2 的 CDP 端口（`main.rs` 设环境变量时要用）。
@@ -145,6 +147,20 @@ pub fn api_repair_json() -> String {
 /// CLI：提权侧的实际动作（`--api-repair` 通过 UAC 拉起，别手动调）。
 pub fn api_repair_helper() -> String {
     api::repair_elevated_helper()
+}
+/// CLI：FPS 管理员采集辅助进程（由主程序经 UAC 拉起，持续运行到停止文件/父进程退出）。
+pub fn fps_admin_helper() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 6 || args.get(1).map(String::as_str) != Some("--fps-admin-helper") {
+        return Err("--fps-admin-helper 参数不完整".into());
+    }
+    let out = std::path::PathBuf::from(&args[2]);
+    let stop = std::path::PathBuf::from(&args[3]);
+    let parent: u32 = args[4]
+        .parse()
+        .map_err(|_| "父进程号无效".to_string())?;
+    let pm = std::path::PathBuf::from(&args[5]);
+    fps_process::run_admin_helper(&pm, &out, &stop, parent)
 }
 
 /// CLI：只下载 + 校验，不安装（不弹 UAC，用来验证下载链路）。
@@ -1013,6 +1029,11 @@ pub fn run() {
     // 否则一次崩溃在日志里就是「上一条日志之后什么都没有」。
     logging::install_panic_hook();
     logging::info("=== jiadian-monitor 启动 ===");
+    let stopped = fps_process::cleanup_stale_sessions();
+    if stopped > 0 {
+        logging::info(&format!("已清理 {stopped} 个残留 FPS 采集会话"));
+    }
+    last_material::cleanup();
     logging::info(&format!("数据源：{}", metrics::source_hint()));
     // 可选 CPU 自算控制器：关闭时不采样，默认 CPU 总值来自 LHS。
     cpu_usage::spawn();
@@ -1034,6 +1055,7 @@ pub fn run() {
                 Ok(()) => logging::info("setup：应用句柄已登记"),
                 Err(_) => logging::warn("setup：应用句柄登记失败（已有旧值）"),
             }
+            lhws_install::set_app_handle(app.handle().clone());
             // 设置已从 `settings.ini` 读进内存（logging 初始化时触发的）：把运行时档位对齐一次。
             // 单位换算在 `settings::load()` 里已灌好，这里只补帧率档位。
             pipeline::set_high_fps(settings::current().high_fps);
@@ -1128,7 +1150,9 @@ pub fn run() {
             peripherals_open_dir,
             local_api_status,
             local_api_repair,
-            hide_to_tray
+            hide_to_tray,
+            last_material::last_material_get,
+            last_material::last_material_set
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

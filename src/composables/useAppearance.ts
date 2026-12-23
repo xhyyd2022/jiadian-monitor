@@ -28,14 +28,14 @@ export type ColorMode = "standard" | "advanced";
  */
 export const MATERIAL_ALGORITHMS = [
   { id: "tonal", label: "柔和", hint: "低饱和，耐看" },
-  { id: "vibrant", label: "鲜艳", hint: "提高色度，强调色更跳" },
-  { id: "expressive", label: "表现", hint: "色相偏移，更有性格" },
-  { id: "fidelity", label: "还原", hint: "保留种子色本来的颜色" },
-  { id: "content", label: "内容", hint: "种子色成为画面里的容器色" },
-  { id: "monochrome", label: "单色", hint: "灰阶为主，只保留明暗" },
-  { id: "neutral", label: "中性", hint: "近乎灰阶，克制耐看" },
-  { id: "rainbow", label: "彩虹", hint: "多色相，适合活泼界面" },
-  { id: "fruit", label: "果色", hint: "高饱和、多色相" },
+  { id: "vibrant", label: "鲜艳", hint: "颜色更跳，更有活力" },
+  { id: "expressive", label: "个性", hint: "配色更有对比感" },
+  { id: "fidelity", label: "还原", hint: "接近你选的颜色" },
+  { id: "content", label: "沉稳", hint: "把主色融入卡片背景" },
+  { id: "monochrome", label: "黑白", hint: "纯灰阶，只分明暗" },
+  { id: "neutral", label: "素雅", hint: "接近灰白，安静克制" },
+  { id: "rainbow", label: "多彩", hint: "层次丰富，更活泼" },
+  { id: "fruit", label: "鲜活", hint: "高饱和、多色搭配" },
 ] as const;
 
 export type AlgorithmId = (typeof MATERIAL_ALGORITHMS)[number]["id"];

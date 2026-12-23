@@ -9,6 +9,7 @@ import { ElMessage } from "element-plus";
 import GUIDE from "./material_prompt.md?raw";
 import OnlinePage from "./OnlinePage.vue";
 import { useOnline } from "../composables/useOnline";
+import { useThemes, type Theme, type ThemeVariant } from "../composables/useThemes";
 import { paneIn } from "../motion";
 
 /// 在线 AI 站点（要换站点就改这一行）
@@ -57,40 +58,18 @@ function goTab(main: string, sub?: string): void {
 defineExpose({ goTab });
 
 // ---------------- 本地素材 ----------------
-interface ThemeVariant {
-  tag: string;
-  page: string;
-  width: number | null;
-  height: number | null;
-  advanced: boolean;
-  fps: boolean;
-  activity: boolean;
-}
-interface Theme {
-  name: string;
-  page: string;
-  variants: ThemeVariant[];
-  advanced: boolean;
-  fps: boolean;
-  activity: boolean;
-}
-
 const { refresh: refreshOnline, openDir: openOnlineDir } = useOnline();
+const { themes, themesLoaded, assetsDir, loadThemes: fetchThemes, loadAssetsDir } = useThemes();
 
-const assetsDir = ref("");
-const themes = ref<Theme[]>([]);
-const themesLoaded = ref(false);
 const reloading = ref(false);
 const importing = ref(false);
 const copied = ref(false);
 
 async function loadThemes(): Promise<void> {
   try {
-    themes.value = await invoke<Theme[]>("list_themes");
+    await fetchThemes();
   } catch {
-    themes.value = [];
-  } finally {
-    themesLoaded.value = true;
+    /* 读取失败时保留已有列表，避免清空首页共享状态 */
   }
 }
 
@@ -108,11 +87,7 @@ onMounted(() => {
   // 首帧就把面包屑从旧的「素材管理 / 本地素材」改成两级，避免默认状态残留三层。
   emitCrumb();
   void (async () => {
-    try {
-      assetsDir.value = (await invoke<string | null>("assets_dir")) ?? "";
-    } catch {
-      assetsDir.value = "";
-    }
+    await loadAssetsDir();
     await loadThemes();
   })();
 });
@@ -151,7 +126,7 @@ async function importMaterial(): Promise<void> {
   importing.value = true;
   try {
     const t = await invoke<Theme>("import_panel", { src });
-    ElMessage.success(`已导入「${t.name}」：回首页选择后会自动下发`);
+    ElMessage.success(`已导入「${t.name}」，去首页选择即可显示`);
     emit("imported", t.name);
     await loadThemes();
   } catch (e) {
@@ -270,7 +245,7 @@ watch(tab, async () => {
           </template>
 
           <p class="local-hint">
-            主题 = <code>assets/</code> 下的文件夹，主页面是 <code>index.html</code>；导入后回首页选择即自动下发，切换主题会自动切换。
+            点右上角「导入素材」添加面板，再到首页选中就能直接显示在小屏上。
           </p>
 
           <div v-if="themes.length" class="theme-table">
@@ -340,7 +315,7 @@ watch(tab, async () => {
             <Icon icon="line-md:image" class="local-empty-ic" />
             <p class="local-empty-t">{{ themesLoaded ? "还没有本地素材" : "正在读取素材目录…" }}</p>
             <p v-if="themesLoaded" class="local-empty-s">
-              导入一个 HTML 面板：程序会把它整理成 <code>assets/主题名/</code>，图片一起复制。
+              点下面「导入素材」选一个 HTML 文件，配套图片会自动一起复制过来。
             </p>
             <el-button v-if="themesLoaded" type="primary" :loading="importing" @click="importMaterial">
               <Icon icon="line-md:file-import" /><span>导入素材</span>
@@ -377,7 +352,7 @@ watch(tab, async () => {
               </div>
             </template>
             <p class="hint">
-              整段粘给 AI，按下方「尺寸与文件结构」放好文件；回首页选择主题即自动下发，切换主题会自动切换，运行中点「停止」；未连接设备时先刷新设备。
+              点「复制提示词」发给 AI 做面板，再点「导入素材」或放进下面的文件夹。
             </p>
             <pre class="prompt-box tall" tabindex="0" aria-label="素材生成提示词">{{ GUIDE }}</pre>
           </el-card>
@@ -390,7 +365,7 @@ watch(tab, async () => {
                 </div>
               </template>
               <p class="hint">
-                主题 = <code>assets/</code> 下文件夹，主页面 <code>index.html</code>，图片同层、相对引用。
+                每个主题一个文件夹，图片和网页放一起就行。
               </p>
               <pre class="tree" tabindex="0" aria-label="素材目录结构">assets/
 └─ 主题名/
@@ -410,8 +385,7 @@ watch(tab, async () => {
                 </div>
               </div>
               <p class="hint">
-                也兼容把 <code>index.html</code> 放主题根目录：程序按页面里声明的 <code>width</code> / <code>height</code>
-                自动归类，识别不出时归为「任意尺寸」。
+                网页直接放主题文件夹里也能识别，程序会自动判断小屏尺寸。
               </p>
               <p class="hint" :title="assetsDir || 'assets/'">
                 素材目录：<code class="path">{{ assetsDir || "assets/" }}</code>
@@ -425,10 +399,9 @@ watch(tab, async () => {
                 </div>
               </template>
               <ol class="steps">
-                <li>复制上面的提示词粘给 AI，说明要显示的指标。</li>
-                <li>HTML 与图片放进 <code>assets/主题名/</code>，主页面 <code>index.html</code>。</li>
-                <li>单尺寸主题只建一个子目录：<code>v1p/</code> 或 <code>v2/</code>。</li>
-                <li>回首页选择主题即自动下发；切换主题会自动切换；运行中点「停止」；未连接设备时先刷新设备。</li>
+                <li>点「复制提示词」发给 AI，告诉它你想看什么数据。</li>
+                <li>拿到 HTML 文件后，回到「本地素材」点「导入素材」。</li>
+                <li>去「首页」选好主题，小屏就会自动显示。</li>
               </ol>
               <div class="quick">
                 <el-button @click="openAssetsDir">
@@ -439,8 +412,7 @@ watch(tab, async () => {
                 </el-button>
               </div>
               <p class="hint">
-                提示词包含数据槽约定、配色要求与交付检查清单；生成的 HTML 必须实现
-                <code>__setSlot</code>，数据槽名从标准占位符里选。
+                提示词里已经写好了全部规范和检查清单，AI 按它生成即可直接使用。
               </p>
             </el-card>
           </div>

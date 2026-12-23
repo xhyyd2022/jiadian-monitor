@@ -6,7 +6,7 @@
 use serde_json::json;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// 上游版本 / 官方下载地址 / 固定校验值（换版本时同步改这三项）
@@ -340,19 +340,20 @@ impl Prog {
 }
 
 static PROG: Mutex<Prog> = Mutex::new(Prog::new());
+static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+/// 注册主窗口句柄：进度变更时主动推送 `lhws-progress` 事件。
+/// 未注册（如 CLI 无界面模式）时静默跳过推送。
+pub fn set_app_handle(app: tauri::AppHandle) {
+    let _ = APP.set(app);
+}
 
 /// 拿进度锁。**不用 unwrap**：持锁期间 panic 过也不能让整个安装流程瘫掉。
 fn plock() -> std::sync::MutexGuard<'static, Prog> {
     PROG.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn prog_set(f: impl FnOnce(&mut Prog)) {
-    f(&mut plock());
-}
-
-/// 进度 JSON（前端 `lhws_progress` 命令直接返回它）。
-pub fn progress() -> serde_json::Value {
-    let p = plock().clone();
+fn prog_to_json(p: &Prog) -> serde_json::Value {
     json!({
         "active": p.active,
         "phase": p.phase,
@@ -365,6 +366,25 @@ pub fn progress() -> serde_json::Value {
         "speed": p.speed,
         "message": p.message,
     })
+}
+
+fn prog_set(f: impl FnOnce(&mut Prog)) {
+    let snap = {
+        let mut g = plock();
+        f(&mut g);
+        g.clone()
+    };
+    // 持锁外推送，避免事件派发期间占用 PROG 互斥锁。
+    if let Some(app) = APP.get() {
+        use tauri::Emitter;
+        let _ = app.emit("lhws-progress", prog_to_json(&snap));
+    }
+}
+
+/// 进度 JSON（前端 `lhws_progress` 命令直接返回它）。
+pub fn progress() -> serde_json::Value {
+    let p = plock().clone();
+    prog_to_json(&p)
 }
 
 /// 官方源 + 国内加速站，顺序即尝试顺序。

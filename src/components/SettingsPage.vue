@@ -357,18 +357,18 @@ const lhwsMsgBad = ref(false);
 
 /// 状态下方的一句解释（点明"装好了但没在跑"和"没装"的区别）
 function stateHint(s: LhwsState | null): string {
-  if (!s) return "正在检测服务状态…";
+  if (!s) return "正在检查硬件检测组件…";
   switch (s.status) {
     case "running":
-      return "服务运行正常，正在提供温度、功耗与风扇等指标。";
+      return "运行正常，温度、功耗和风扇数据已就绪。";
     case "starting":
-      return "服务已启动，尚未输出数据；初始化通常需 5~7 秒，请稍候或重新检测。";
+      return "刚启动，通常需要 5~7 秒准备数据，请稍等后再检测。";
     case "stopped":
-      return "服务已安装但未运行。点「重新启动」可拉起，期间会请求一次管理员权限。";
+      return "已安装但未启动，点「重新启动」恢复。";
     case "notInstalled":
-      return "尚未安装。安装后才能读取温度、功耗与风扇等指标；网络与磁盘容量不受影响。";
+      return "还没安装，装好后才能读取温度、功耗和风扇数据。";
     default:
-      return "无法读取服务状态，请点「重新检测」重试。";
+      return "暂时读不到状态，请点「重新检测」。";
   }
 }
 
@@ -575,14 +575,14 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">静默启动</div>
-            <p class="row-desc">启动时不显示窗口，直接收进系统托盘。</p>
+            <p class="row-desc">启动时不弹窗口，直接收进右下角托盘。</p>
             <details class="row-details">
               <summary @click="guardDetail">
                 <span class="det-closed">展开详情</span>
                 <span class="det-open">收起详情</span>
               </summary>
               <div class="row-detail-body">
-                <p>启动后仅保留托盘图标，适合配合开机自启动在后台运行。左键恢复窗口，右键退出；下次启动生效。</p>
+                <p>适合配合开机自启动在后台运行。左键点托盘图标打开窗口，右键退出；下次启动生效。</p>
               </div>
             </details>
           </div>
@@ -594,14 +594,14 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">关闭时收进系统托盘</div>
-            <p class="row-desc">关闭主窗口时收进托盘并继续运行；关闭此项则直接退出。</p>
+            <p class="row-desc">点右上角关闭时留在后台继续运行；关掉则直接退出。</p>
             <details class="row-details">
               <summary @click="guardDetail">
                 <span class="det-closed">展开详情</span>
                 <span class="det-open">收起详情</span>
               </summary>
               <div class="row-detail-body">
-                <p>左键托盘图标恢复窗口，右键退出；退出前会停止下发并释放设备。</p>
+                <p>左键托盘图标重新打开，右键退出（退出会自动释放小屏）。</p>
               </div>
             </details>
           </div>
@@ -622,13 +622,13 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">自动保存</div>
-            <p class="row-desc">修改后立即写入 exe 同级的 settings.ini，采用原子替换，无需手动保存。</p>
+            <p class="row-desc">所有修改自动保存到程序目录的 <code>settings.ini</code>，不用手动保存。</p>
           </div>
         </div>
         <div class="set-row">
           <div class="row-main">
-            <div class="row-title">手工编辑与生效</div>
-            <p class="row-desc">settings.ini 可直接编辑，程序启动时读取。静默启动在下次启动生效，其余设置即时生效。</p>
+            <div class="row-title">何时生效</div>
+            <p class="row-desc">除了「静默启动」下次启动生效，其余改完立刻生效。</p>
           </div>
         </div>
       </el-card>
@@ -667,14 +667,14 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">高刷模式</div>
-            <p class="row-desc">开启后面板与预览约 30 fps；关闭后约 10 fps，以降低 CPU 占用。指标数值始终每秒刷新。</p>
+            <p class="row-desc">画面刷新更顺滑（约 30 fps），关掉更省电脑资源（约 10 fps）。数值始终每秒更新。</p>
             <details class="row-details">
               <summary @click="guardDetail">
                 <span class="det-closed">展开详情</span>
                 <span class="det-open">收起详情</span>
               </summary>
               <div class="row-detail-body">
-                <p>抓屏与下发节奏一致，修改后立即生效。高刷更适合动画类主题。</p>
+                <p>改完立刻生效；带动画的面板建议开启。</p>
               </div>
             </details>
           </div>
@@ -686,7 +686,7 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">CPU 占用率自算</div>
-            <p class="row-desc">关闭时采用数据源提供的总占用率；开启后由 PDH 计算，并在支持的机型上输出 P 核 / E 核分组。</p>
+            <p class="row-desc">觉得 CPU 占用率跟任务管理器对不上时再开；大小核电脑还能分开看 P/E 核。</p>
             <details class="row-details">
               <summary @click="guardDetail">
                 <span class="det-closed">展开详情</span>
@@ -694,7 +694,7 @@ onUnmounted(() => {
               </summary>
               <div class="row-detail-body">
                 <p>
-                  关闭：使用数据源的总占用率，不输出 P/E 分组。开启：由 PDH 自算，并在大小核机型上输出分组。切换后需等待采样预热；未就绪或分组不可用时显示「—」，不沿用旧值。
+                  关闭：直接用硬件检测组件给出的总占用率（无 P/E 核分组）。开启：改用系统计数计算，刚切换需等几秒预热；暂无数据时显示「—」。
                 </p>
               </div>
             </details>
@@ -725,9 +725,17 @@ onUnmounted(() => {
 
         <div class="set-row">
           <div class="row-main">
-            <div class="row-title">允许按需采集 FPS</div>
-            <p class="row-desc">开启后点击「下载并校验」获取 PresentMon，无需安装服务。仅需全屏判断时不必开启。</p>
-            <p class="row-desc"><code>POST /fps</code> 按字段申请；<code>GET /fps/schema</code> 查看字段，<code>GET /fps/snapshot</code> 导出快照。</p>
+            <div class="row-title">显示帧率（FPS）</div>
+            <p class="row-desc">想在小屏看游戏帧率再打开，然后点「下载并校验」。只判断全屏不用开。</p>
+            <details class="row-details">
+              <summary @click="guardDetail">
+                <span class="det-closed">展开详情</span>
+                <span class="det-open">收起详情</span>
+              </summary>
+              <div class="row-detail-body">
+                <p>使用 PresentMon 按需采集，无需安装系统服务。开发者接口：<code>POST /fps</code>、<code>GET /fps/schema</code>、<code>GET /fps/snapshot</code>。</p>
+              </div>
+            </details>
           </div>
           <div class="row-ctl">
             <el-switch v-model="fpsEnabled" aria-label="允许按需采集 FPS" :disabled="fpsLocked" />
@@ -735,9 +743,17 @@ onUnmounted(() => {
         </div>
         <div class="set-row">
           <div class="row-main">
-            <div class="row-title">始终以管理员身份运行 PresentMon</div>
-            <p class="row-desc">仅 PresentMon 请求管理员权限。该模式单次采集 15 秒后自动暂停，且不重复弹窗；持续监测请使用普通权限方案。</p>
-            <p class="row-desc">也可保持关闭，并将当前账户加入 Windows「Performance Log Users」组，注销后重新登录。</p>
+            <div class="row-title">给帧率工具管理员权限</div>
+            <p class="row-desc">读不到帧率时打开，只在采集时弹窗授权一次（主程序本身不用管理员权限）。</p>
+            <details class="row-details">
+              <summary @click="guardDetail">
+                <span class="det-closed">展开详情</span>
+                <span class="det-open">收起详情</span>
+              </summary>
+              <div class="row-detail-body">
+                <p>开启后会在授权时启动持续采集，停止或退出程序时自动结束。也可保持关闭，把当前 Windows 账户加入「Performance Log Users」组并重新登录。</p>
+              </div>
+            </details>
           </div>
           <div class="row-ctl">
             <el-switch v-model="fpsAdmin" aria-label="始终以管理员身份运行 PresentMon"
@@ -834,7 +850,7 @@ onUnmounted(() => {
         </div>
 
         <p v-if="!checkError && !checking && lhws?.installed" class="src-impact">
-          卸载后将无法读取温度、功耗与风扇等指标；执行前会弹出确认框，可取消。
+          卸载后读不到温度、功耗和风扇（会先弹窗确认）。
         </p>
 
         <!-- 状态消息常驻占位，避免反复出现/消失时卡片高度跳动 -->
@@ -842,12 +858,11 @@ onUnmounted(() => {
 
         <details class="row-details">
           <summary @click="guardDetail">
-            <span class="det-closed">安装与影响说明</span>
-            <span class="det-open">收起安装与影响说明</span>
+            <span class="det-closed">说明</span>
+            <span class="det-open">收起说明</span>
           </summary>
           <div class="row-detail-body">
-            <p>安装、重启与卸载都会请求一次管理员权限；本程序不修改该组件文件。</p>
-            <p>服务未运行时无法读取温度、功耗与风扇；网络速率与磁盘容量来自系统接口，不受影响。</p>
+            <p>安装、重启和卸载都会弹窗请求管理员授权；网络速度和磁盘容量由系统提供，不受影响。</p>
           </div>
         </details>
       </el-card>
@@ -868,14 +883,19 @@ onUnmounted(() => {
         </template>
         <div class="set-row">
           <div class="row-main">
-            <div class="row-title">导出全部快照</div>
+            <div class="row-title">导出全部传感器</div>
             <p class="row-desc">
-              将全部原始传感器导出为静态文件，可选 <code>.toml</code> 或 <code>.txt</code>；内容相同，并含字段说明，便于排查。
-              普通指标与外设电量仍由现有接口提供。
+              把电脑能读到的传感器导出成文件（做自定义素材或排查问题时发给 AI 看）。
             </p>
-            <p class="row-desc">
-              也可读取本机 API：<code>GET http://127.0.0.1:8766/advanced</code> 返回全量 JSON；素材推送时以 <code>POST</code> 请求同一路径。
-            </p>
+            <details class="row-details">
+              <summary @click="guardDetail">
+                <span class="det-closed">开发者接口</span>
+                <span class="det-open">收起</span>
+              </summary>
+              <div class="row-detail-body">
+                <p>支持导出 <code>.toml</code> 或 <code>.txt</code>（含字段说明）。本机接口：<code>GET http://127.0.0.1:8766/advanced</code> 返回全量 JSON，素材筛选用 <code>POST</code> 请求同一地址。</p>
+              </div>
+            </details>
           </div>
           <div class="row-ctl">
             <el-button :loading="exporting" @click="exportSnapshot">
@@ -897,14 +917,14 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">输出运行日志</div>
-            <p class="row-desc">写入 exe 同级 log/jiadian.log，用于排查卡顿、接管失败与断连。</p>
+            <p class="row-desc">遇到卡顿、连不上时打开，日志保存在 <code>log/jiadian.log</code>。</p>
             <details class="row-details">
               <summary @click="guardDetail">
                 <span class="det-closed">展开详情</span>
                 <span class="det-open">收起详情</span>
               </summary>
               <div class="row-detail-body">
-                <p>单文件上限 1 MB，超出后轮转为 .log.1；关闭后停止写入。</p>
+                <p>单个文件最大 1 MB，超出自动覆盖旧文件；关闭后不再写入。</p>
               </div>
             </details>
           </div>
@@ -948,7 +968,7 @@ onUnmounted(() => {
         <div class="set-row">
           <div class="row-main">
             <div class="row-title">显示单位</div>
-            <p class="row-desc">自动：按素材的 data-unit 显示。手动：四类单位统一使用下方所选值。</p>
+            <p class="row-desc">自动：跟着素材走。手动：统一换成下面选的单位。</p>
           </div>
           <div class="row-ctl">
             <el-select
@@ -1053,8 +1073,8 @@ onUnmounted(() => {
 
         <div class="set-row">
           <div class="row-main">
-            <div class="row-title">启用 DevTools</div>
-            <p class="row-desc">允许打开开发者工具，仅用于排查界面问题。</p>
+            <div class="row-title">启用开发者工具</div>
+            <p class="row-desc">排查界面问题时才用，平时关着即可。</p>
           </div>
           <div class="row-ctl">
             <el-switch v-model="devtools" aria-label="启用 DevTools" />
@@ -1063,8 +1083,8 @@ onUnmounted(() => {
 
         <div class="set-row">
           <div class="row-main">
-            <div class="row-title">打开主窗口 DevTools</div>
-            <p class="row-desc">需先启用 DevTools；窗口关闭后需重新打开。</p>
+            <div class="row-title">打开调试窗口</div>
+            <p class="row-desc">需先开启上方开关。</p>
           </div>
           <div class="row-ctl">
             <el-button :disabled="!devtools" @click="openDevtools">打开</el-button>
@@ -1126,9 +1146,8 @@ onUnmounted(() => {
 
     <!-- 卸载确认：用 EP 弹窗替代原生 confirm()，写清影响范围与取消路径 -->
     <el-dialog v-model="uninstallOpen" title="卸载 LibreHardwareService" width="360px" align-center>
-      <p class="dlg-text">确定卸载 LibreHardwareService？</p>
-      <p class="dlg-text">卸载后将无法读取温度、功耗与风扇等指标；网络与磁盘容量仍正常。</p>
-      <p class="dlg-text">需要时可重新「一键安装」恢复；点「取消」不做任何改动。</p>
+      <p class="dlg-text">确定卸载硬件检测组件吗？</p>
+      <p class="dlg-text">卸载后读不到温度、功耗和风扇（网络与磁盘容量正常），需要时随时点「一键安装」装回。</p>
       <template #footer>
         <el-button @click="uninstallOpen = false">取消</el-button>
         <el-button type="danger" @click="confirmUninstall">确定卸载</el-button>

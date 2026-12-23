@@ -132,9 +132,9 @@ const partialWarn = computed(() => {
   if (!n && !partialErrors.value.length) return null;
   // 影响范围只用一句话，顶部状态条已有设备总数。
   const sub = n
-    ? `其中 ${n} 台未匹配协议，电量暂不可读；其他设备读数不受影响。`
-    : "部分 HID 设备未收录协议，电量暂不可读；已识别设备的读数不受影响。";
-  return { title: "部分设备未支持", sub };
+    ? `有 ${n} 台暂不支持读电量，其他设备不受影响。`
+    : "部分设备暂不支持读电量，已识别的设备不受影响。";
+  return { title: "部分设备暂不支持", sub };
 });
 
 // 只在本次启动后展示一次：出现后静默自动收起，不再用任何提示打扰用户；
@@ -215,9 +215,9 @@ function stateInfo(r: Reading): { tone: "ok" | "warn" | "bad" | "idle"; icon: st
     case "retrying":
       return { tone: "warn", icon: "line-md:loading-twotone-loop", text: "读取失败·重试中" };
     case "unavailable":
-      return { tone: "bad", icon: "line-md:close-circle", text: "未读到电量" };
+      return { tone: "bad", icon: "line-md:close-circle", text: "暂未读到" };
     case "unsupported":
-      return { tone: "idle", icon: "line-md:question-circle", text: "协议未匹配" };
+      return { tone: "idle", icon: "line-md:question-circle", text: "暂不支持" };
     default:
       if (r.stale && r.battery !== null) return { tone: "idle", icon: "line-md:backup-restore", text: "历史读数" };
       return r.online && !r.stale
@@ -619,13 +619,13 @@ onUnmounted(() => {
                   <el-dropdown-menu>
                     <el-dropdown-item command="device" :disabled="blockBusy || !r.instance">
                       <span class="dd-row">
-                        <span class="dd-main">只屏蔽这一只</span>
-                        <span class="dd-sub">指纹 {{ r.instance || "无" }}</span>
+                        <span class="dd-main">只隐藏这一台</span>
+                        <span class="dd-sub">编号 {{ r.instance || "无" }}</span>
                       </span>
                     </el-dropdown-item>
                     <el-dropdown-item command="model" :disabled="blockBusy">
                       <span class="dd-row">
-                        <span class="dd-main">屏蔽同族全部</span>
+                        <span class="dd-main">隐藏同型号全部</span>
                         <span class="dd-sub">{{ devBlockName(r) }}</span>
                       </span>
                     </el-dropdown-item>
@@ -651,8 +651,7 @@ onUnmounted(() => {
         <Icon :icon="snap && !snap.ok && emptySettled ? 'line-md:close-circle' : 'line-md:monitor-off'" class="pd-empty-ic" />
         <p class="pd-empty-t">{{ emptyTitle }}</p>
         <p v-if="emptySettled" class="pd-empty-s">
-          插上鼠标 / 键盘 / 耳机；或在 <code>peripherals/index.toml</code> 的 devices 里补一条 VID/PID。
-          协议细节见下方「高级：协议与设备详情」。
+          插上无线鼠标、键盘或耳机后点「刷新」；没认出来的设备可在下方「高级」里手动补充。
         </p>
         <el-button v-if="emptySettled && snap?.ok" @click="openDir">
           <Icon icon="line-md:folder" /><span>打开协议目录</span>
@@ -671,28 +670,28 @@ onUnmounted(() => {
           @click="blockedOpen = !blockedOpen"
         >
           <Icon icon="line-md:close-circle" class="pd-fold-ic" />
-          <span class="pd-fold-title">已屏蔽设备（{{ blockedKeys.length }}）</span>
-          <span class="pd-fold-sub">同族按名字全部隐藏；单台按指纹只隐藏这一只</span>
+          <span class="pd-fold-title">已隐藏设备（{{ blockedKeys.length }}）</span>
+          <span class="pd-fold-sub">不想显示在列表里的设备</span>
           <span class="pd-chev" aria-hidden="true">›</span>
         </button>
         <div v-show="blockedOpen" id="pd-block-body" class="pd-fold-body">
           <ul v-if="blockedKeys.length" class="pd-block-list">
             <li v-for="k in blockedKeys" :key="k">
               <span class="pd-block-kind" :class="isSingleKey(k) ? 'one' : 'family'">
-                {{ isSingleKey(k) ? "单台" : "同族" }}
+                {{ isSingleKey(k) ? "单台" : "同型号" }}
               </span>
               <span class="pd-block-name">{{ blockKeyName(k) }}</span>
-              <span v-if="isSingleKey(k)" class="pd-block-scope">指纹 {{ blockKeyInst(k) }}</span>
+              <span v-if="isSingleKey(k)" class="pd-block-scope">编号 {{ blockKeyInst(k) }}</span>
               <el-button
                 text
                 size="small"
                 :loading="unblockingKey === k"
                 :disabled="busy || blockBusy"
                 @click="unblockKey(k)"
-              >取消屏蔽</el-button>
+              >恢复显示</el-button>
             </li>
           </ul>
-          <p v-else class="pd-block-empty">还没有屏蔽任何设备。在列表行点屏蔽图标即可。</p>
+          <p v-else class="pd-block-empty">还没有隐藏任何设备。点列表右侧的关闭图标即可隐藏。</p>
         </div>
       </section>
 
@@ -712,10 +711,10 @@ onUnmounted(() => {
         </button>
         <div v-show="helpOpen" id="pd-help-body" class="pd-fold-body">
           <ul class="pd-tips">
-            <li><b>休眠中</b>：设备省电休眠，读数暂停；操作一下设备或用顶部「刷新」读取一次会尝试唤醒，恢复后自动继续。</li>
-            <li><b>读取失败·重试中</b>：协议已匹配但这次没读到，通常是省电休眠或一次瞬断；操作设备或点「刷新」会重新读取。</li>
-            <li><b>协议未匹配</b>：认得品牌但缺协议档位，电量无法读取；补 <code>brands/&lt;品牌&gt;.toml</code> 后重新读取。</li>
-            <li><b>未读到电量</b>：可以唤醒设备后点「刷新」重试。上次电量仅供参考。</li>
+            <li><b>休眠中</b>：设备省电睡着了，晃动鼠标或按一下键盘再点「刷新」。</li>
+            <li><b>读取失败·重试中</b>：刚才没联系上设备，过一会儿会自动再试，也可以点「刷新」。</li>
+            <li><b>暂不支持</b>：暂时还没有这个型号的电量规则，等后续更新或进下方「高级」手动添加。</li>
+            <li><b>暂未读到</b>：唤醒设备后点「刷新」试试，上次的电量仅供参考。</li>
           </ul>
           <p class="pd-fold-foot">
             协议目录：<code>{{ dirLabel || "（未找到 peripherals 目录）" }}</code>
@@ -799,7 +798,7 @@ onUnmounted(() => {
           placeholder="留空 = 恢复默认名"
           @keyup.enter="saveRename"
         />
-        <p class="hint">仅修改显示名称，留空恢复默认；最多 24 个字。</p>
+        <p class="hint">只改显示名称，留空就恢复默认名。</p>
       </div>
 
       <p v-if="renameTarget" class="pd-dialog-meta" :title="nameTitle(renameTarget)">

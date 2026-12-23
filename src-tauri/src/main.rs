@@ -31,6 +31,17 @@ fn main() {
         }
     }
     let args: Vec<String> = std::env::args().collect();
+    // FPS 管理员采集辅助进程：无界面、不初始化本地 API，只持续转发 PresentMon 输出。
+    if args.get(1).map(String::as_str) == Some("--fps-admin-helper") {
+        let code = match jiadian_monitor_lib::fps_admin_helper() {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
     if args.len() > 1 {
         // 顺序有讲究：先挂上父控制台，再改它的输出代码页。反了就是「设了个不存在的控制台」。
         attach_parent_console();

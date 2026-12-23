@@ -571,7 +571,7 @@ pub struct Snapshot {
     pub exe_name: String,
     pub poll_ms: u64,
     pub devices: Vec<Reading>,
-    /// 已被屏蔽（隐藏）的外设键：`vid:pid`（小写）。界面据此显示/恢复。
+    /// 已被屏蔽（隐藏）的外设键：设备名（同族）或 设备名@短指纹（单台）。界面据此显示/恢复。
     pub blocked: Vec<String>,
     pub errors: Vec<String>,
     pub updated_ms: u64,

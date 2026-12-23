@@ -12,10 +12,6 @@
 use serde_json::{json, Value};
 use std::io::ErrorKind;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
-};
 
 const BASE: &str = "http://127.0.0.1:8765";
 
@@ -91,32 +87,14 @@ pub enum GuiProbe {
 /// 官方 GUI 是 PyInstaller 打的 `佳点V1PRO控制工具.exe`；下发素材时它还会拉起
 /// `usb_send_gif.exe`。任一在跑都说明「上位机还开着」，此时端口连不上只能是服务异常。
 fn gui_process_running() -> bool {
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE {
-            return false;
-        }
-        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut more = Process32FirstW(snap, &mut entry) != 0;
-        while more {
-            let end = entry
-                .szExeFile
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(entry.szExeFile.len());
-            let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
-            if name.contains("usb_send_gif")
-                || (name.contains("v1pro") && name.contains("控制工具"))
-            {
-                CloseHandle(snap);
-                return true;
-            }
-            more = Process32NextW(snap, &mut entry) != 0;
-        }
-        CloseHandle(snap);
-        false
-    }
+    let Some(entries) = crate::process_util::snapshot_processes() else {
+        return false;
+    };
+    entries.into_iter().any(|entry| {
+        let name = entry.exe.to_ascii_lowercase();
+        name.contains("usb_send_gif")
+            || (name.contains("v1pro") && name.contains("控制工具"))
+    })
 }
 
 /// 探测上位机：接口优先，连不上再看进程。

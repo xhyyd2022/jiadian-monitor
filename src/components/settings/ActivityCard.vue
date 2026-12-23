@@ -261,7 +261,7 @@ async function browseExe(): Promise<void> {
         <span class="panel-title">
           <Icon icon="line-md:search" /><span>程序检测</span>
         </span>
-        <span class="head-sub">仅报告状态</span>
+        <span class="head-sub">供素材自动切页</span>
         <span class="head-save" :class="{ bad: !!saveError, busy: saving }" role="status">
           {{ saveText }}
         </span>
@@ -270,17 +270,16 @@ async function browseExe(): Promise<void> {
 
     <div class="set-row">
       <div class="row-main">
-        <div class="row-title">指定应用检测</div>
-        <p class="row-desc">检测名单内程序是否打开窗口，以及窗口是否位于前台。</p>
+        <div class="row-title">指定程序检测</div>
+        <p class="row-desc">记住你添加的程序，有窗口打开或切到前台时通知素材。</p>
         <details class="row-details">
           <summary>
             <span class="det-closed">展开详情</span>
             <span class="det-open">收起详情</span>
           </summary>
           <div class="row-detail-body">
-            <p>按 EXE 文件名精确匹配，不读取窗口标题、安装路径或进程内容。只认有窗口打开的程序；只剩托盘图标不算运行。</p>
-            <p>同名多开时，窗口全部关闭才算停止。只输出状态；是否切页由素材决定。</p>
-            <p>名单保存在 exe 同级的 activity.json，可随程序目录一起备份。</p>
+            <p>只按程序文件名匹配（仅算有窗口打开的，托盘图标不算）；切不切页由素材决定。</p>
+            <p>名单保存在程序目录的 <code>activity.json</code>，随目录备份即可。开发者接口：<code>GET /activity</code>（每秒更新，不含程序名与路径）。</p>
           </div>
         </details>
       </div>
@@ -292,14 +291,14 @@ async function browseExe(): Promise<void> {
     <div class="set-row">
       <div class="row-main">
         <div class="row-title">全屏检测</div>
-        <p class="row-desc">报告前台窗口是否全屏，并区分独占全屏、无边框全屏与窗口化。</p>
+        <p class="row-desc">识别当前窗口是不是全屏（打游戏或看视频时给素材发信号）。</p>
         <details class="row-details">
           <summary>
             <span class="det-closed">展开详情</span>
             <span class="det-open">收起详情</span>
           </summary>
           <div class="row-detail-body">
-            <p>仅凭窗口几何无法区分独占全屏与无边框全屏，此时返回「全屏，模式未知」。开启 FPS 采集后由帧呈现模式补充判断。</p>
+            <p>开启「显示帧率」后，还能进一步区分独占全屏和无边框全屏。</p>
           </div>
         </details>
       </div>
@@ -335,8 +334,8 @@ async function browseExe(): Promise<void> {
 
     <p v-if="loading" class="src-msg">正在读取名单…</p>
     <div v-else-if="!cfg.lists.length" class="lists-empty">
-      <p>还没有检测名单。</p>
-      <p>添加名单并选择程序后，素材即可读取窗口与前台状态。</p>
+      <p>还没有名单。</p>
+      <p>点右上角「添加名单」并选好程序，素材就能感知它们是否打开。</p>
     </div>
 
     <div v-else class="lists">
@@ -375,7 +374,7 @@ async function browseExe(): Promise<void> {
             <span v-if="!list.exe.length" class="exe-empty">尚未添加程序</span>
             <el-button class="exe-add" size="small" @click="openPicker(list)">添加程序</el-button>
           </div>
-          <p class="list-note">名称可随时修改，名单标识保持不变；素材仍能照常读取。</p>
+          <p class="list-note">名单名称随便改，不影响已做好的素材。</p>
         </div>
       </div>
     </div>
@@ -431,7 +430,7 @@ async function browseExe(): Promise<void> {
           </span>
         </el-checkbox>
       </el-checkbox-group>
-      <p class="pick-note">按 EXE 文件名保存；程序重启或多开时仍可匹配。</p>
+      <p class="pick-note">只记程序文件名，移动文件夹或重启后照常生效。</p>
     </template>
 
     <template v-else>
@@ -441,7 +440,7 @@ async function browseExe(): Promise<void> {
         aria-label="程序文件名"
         @keyup.enter="confirmPick"
       />
-      <p class="pick-note">只填写 EXE 文件名；粘贴完整路径时会自动截取文件名。</p>
+      <p class="pick-note">填程序文件名即可，粘贴完整路径会自动截取。</p>
     </template>
 
     <template #footer>
@@ -461,7 +460,7 @@ async function browseExe(): Promise<void> {
     @close="deleting = null"
   >
     <p class="dlg-text">确定删除「{{ deleting?.name }}」吗？</p>
-    <p class="dlg-text">删除后素材将读不到该名单的状态，需要重新添加。</p>
+    <p class="dlg-text">删掉后，用到这份名单的素材就收不到它的状态了。</p>
     <template #footer>
       <el-button @click="deleting = null">取消</el-button>
       <el-button type="danger" @click="confirmDelete">删除</el-button>

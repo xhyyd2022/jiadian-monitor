@@ -10,11 +10,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
-    Foundation::{
-        CloseHandle, ERROR_NO_MORE_FILES, GetLastError, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT,
-    },
+    Foundation::{HWND, LPARAM, RECT},
     Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
-    System::{Diagnostics::ToolHelp::*, RemoteDesktop::ProcessIdToSessionId},
+    System::RemoteDesktop::ProcessIdToSessionId,
     UI::WindowsAndMessaging::{
         EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect,
         GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
@@ -363,45 +361,24 @@ pub fn fps_target_window() -> Option<(HWND, u32)> {
 
 type Processes = HashMap<u32, String>;
 
-// SAFETY: owned snapshot, caller never retains a Windows handle. No process memory reads.
+// SAFETY: owned snapshot via process_util, caller never retains a Windows handle. No process memory reads.
 fn enumerate() -> Option<Processes> {
     let mut session = 0;
-    unsafe {
-        if ProcessIdToSessionId(std::process::id(), &mut session) == 0 {
-            return None;
-        }
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let mut row = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut ok = Process32FirstW(snap, &mut row);
-        let mut names = HashMap::new();
-        while ok != 0 {
-            let mut sid = 0;
-            if row.th32ProcessID != 0
-                && ProcessIdToSessionId(row.th32ProcessID, &mut sid) != 0
-                && sid == session
-            {
-                let len = row
-                    .szExeFile
-                    .iter()
-                    .position(|&ch| ch == 0)
-                    .unwrap_or(row.szExeFile.len());
-                names.insert(
-                    row.th32ProcessID,
-                    String::from_utf16_lossy(&row.szExeFile[..len]),
-                );
-            }
-            ok = Process32NextW(snap, &mut row);
-        }
-        let complete = GetLastError() == ERROR_NO_MORE_FILES;
-        CloseHandle(snap);
-        (complete && names.contains_key(&std::process::id())).then_some(names)
+    if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0 {
+        return None;
     }
+    let entries = crate::process_util::snapshot_processes()?;
+    let mut names = HashMap::new();
+    for row in entries {
+        let mut sid = 0;
+        if row.pid != 0
+            && unsafe { ProcessIdToSessionId(row.pid, &mut sid) } != 0
+            && sid == session
+        {
+            names.insert(row.pid, row.exe);
+        }
+    }
+    names.contains_key(&std::process::id()).then_some(names)
 }
 
 struct Cache {

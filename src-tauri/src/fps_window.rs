@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_NO_MORE_FILES, GetLastError, HWND, INVALID_HANDLE_VALUE, RECT},
+    Foundation::{HWND, RECT},
     Graphics::{
         Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow},
@@ -104,8 +104,8 @@ fn valid_window(hwnd: HWND, pid: u32) -> bool {
     actual == pid && pid != 0
 }
 
-/// FPS 实际观察的窗口：**程序名单里的窗口优先**（前台优先，否则名单中
-/// 未最小化且最大的可见窗口）；名单未启用或没有对应窗口时回落到前台窗口。
+/// FPS 实际观察的窗口：**程序名单里的窗口优先**，按 `(全屏优先, 名单顺序, 枚举顺序)`
+/// 选择（见 `activity::fps_target_window`）；名单未启用或没有对应窗口时回落到前台窗口。
 fn current() -> Option<(HWND, u32)> {
     if let Some((hwnd, pid)) = crate::activity::fps_target_window() {
         if valid_window(hwnd, pid) {
@@ -135,52 +135,27 @@ pub fn foreground() -> u32 {
 /// 根进程及其全部子进程：浏览器 / Electron / WebView2 的帧通常由 GPU 子进程提交。
 pub fn process_tree(root: u32) -> std::collections::HashSet<u32> {
     use std::collections::{HashMap, HashSet};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-        TH32CS_SNAPPROCESS,
-    };
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     let mut out = HashSet::new();
     if root == 0 {
         return out;
     }
-    let mut rows: Vec<(u32, u32)> = Vec::new();
     let mut session = 0u32;
-    unsafe {
-        if windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
-            std::process::id(),
-            &mut session,
-        ) == 0
-        {
-            return out;
-        }
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE {
-            return out;
-        }
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut ok = Process32FirstW(snap, &mut entry);
-        while ok != 0 {
-            let mut sid = 0u32;
-            if entry.th32ProcessID != 0
-                && windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(entry.th32ProcessID, &mut sid) != 0
-                && sid == session
-            {
-                rows.push((entry.th32ProcessID, entry.th32ParentProcessID));
-            }
-            ok = Process32NextW(snap, &mut entry);
-        }
-        let complete = GetLastError() == ERROR_NO_MORE_FILES;
-        CloseHandle(snap);
-        if !complete {
-            return out;
-        }
+    if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0 {
+        return out;
     }
+    let Some(entries) = crate::process_util::snapshot_processes() else {
+        return out;
+    };
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    for (pid, parent) in rows {
-        children.entry(parent).or_default().push(pid);
+    for row in entries {
+        let mut sid = 0u32;
+        if row.pid != 0
+            && unsafe { ProcessIdToSessionId(row.pid, &mut sid) } != 0
+            && sid == session
+        {
+            children.entry(row.parent_pid).or_default().push(row.pid);
+        }
     }
     let mut stack = vec![root];
     while let Some(pid) = stack.pop() {

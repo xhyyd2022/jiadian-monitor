@@ -6,89 +6,30 @@
   版本号改这五处：package.json / package-lock.json / src-tauri/tauri.conf.json / src-tauri/Cargo.toml / src-tauri/Cargo.lock（必须一致）。
 -->
 
-## v1.1.1
+## v1.1.4
 
-本次相对 v1.0.4 新增两项可选的独立扩展（v1.1.0 仅本地构建未发布，全部变化计入本版）：**FPS 帧率**与**程序检测**；同时统一了扩展警告标志、设置文案，并附带一批双尺寸测试与演示素材（程序本体与技能同步更新）。
+本次相对 v1.1.3 重点打磨小白友好的界面文案、校验并修正技能文档与自检脚本、推进事件化与共享状态重构，并启用 `rust-lld` + `thin LTO` 提速构建。
 
-### FPS 帧率（独立可选扩展）
+### 界面与文案
 
-- 设置 → 性能与数据源 → 新增「FPS」卡片：默认关闭；开启后可「下载并校验」PresentMon 2.6.1。
-  只下载官方 CLI，不安装服务、不弹 UAC；复用 LibreHardwareService 的下载链路：
-  官方源 + 三个加速站、卡死/过慢自动换源、两轮重试、curl 流式进度、sha256 校验，失败原因会写入日志。
-- FPS 不混入普通指标：独立接口 `POST /fps`（按 `fields` 数组申请，每秒回调，值不变也推）、
-  `GET /fps/schema`（89 项字段字典）、`GET /fps/snapshot`（全字段快照，最多等首帧 5 秒，并发忙返回 429）、
-  `GET/POST /fps/window`（前台窗口状态与变化游标）。`/metrics`、`/advanced`、`advanced-request`
-  与旧素材的 `all` 都不包含 FPS。
-- 本地素材用 `fps-request` 声明字段、`__setFps` 接收；只申请窗口字段（如 `isFullscreen`）时
-  **不需要安装 PresentMon**。页面组可用 `jiadianGroups.subscribe` 按组申请，整页与各组每秒合并为一次请求，
-  字段互不串，`setVisible(false)` 或页面隐藏时暂停。
-- 权限：只有 PresentMon 按需请求管理员权限，主程序不提升。管理员模式单次采集 15 秒后自动暂停，
-  不重复弹窗；日常建议把当前账户加入 Windows「Performance Log Users」组后注销重登。
-- 采集器只在素材请求时运行，无请求 4 秒后自动停止；随包的三套 FPS 测试素材在日常态不申请 FPS，
-  不会在后台拉起 PresentMon。
-- 窗口化 / 多进程程序：FPS 优先跟随「程序检测」名单里的窗口，并把窗口进程及其子进程
-  （浏览器 / Electron / WebView2 的 GPU 渲染进程）提交的帧合并到该窗口；
-  窗口化浏览器动画实测可读到 presentedFps≈240、displayedFps≈223。
-- 多窗口优先级：同时打开多个名单窗口时，**先识别到的（名单顺序）为准**；
-  若其中一个名单窗口处于全屏，则以全屏那个为准。此处全屏只用于挑选目标，
-  与 `/activity` 对外输出的真实全屏状态是两套用途（底层几何判定共用）。
-- 新增 `app/FPS_API.md`；素材提示词与技能同步字段、权限、页面组与“开工前先收 `fps-snapshot.json`”的要求。
+- 精简应用内文案、面向小白去术语化（硬件检测组件、系统网络组件、帧率采集与管理员权限提示、外设隐藏/暂不支持/排查步骤、主题配色风格与主题色、设置/素材/在线页说明）。
+- 重复操作提示收束，开发者接口与高级协议细节保留在折叠区。
 
-### 程序检测（自动切页由素材决定）
+### 架构与性能优化
 
-- 设置 → 性能与数据源 → 新增「程序检测」卡片：**指定应用检测**（名单内程序是否有窗口打开、窗口是否在前台）
-  与**全屏检测**（前台是否全屏及显示模式）两个独立开关，均不依赖 PresentMon。
-- 只认**有窗口打开**的程序：只剩托盘图标或无窗口的进程不算运行；同名多开以窗口全部关闭为停止；
-  无标题窗口也能识别。应用只提供状态，不做切页。
-- 只读接口 `GET /activity`：`isFullscreen`、`windowMode`、`confidence`、`processes`、
-  `lists.<id>.{name,running,foreground}`；`null` 表示未开启或暂时无法判断，`false` 表示已检测且未命中；
-  不返回程序名、路径或进程号，`POST` 返回 405。
-- 名单保存为 exe 同级单一文件 `activity.json`，每份带固定标识，改名不影响素材读取。
-  界面为可折叠列表，可随时改名、删除；候选程序只列当前有窗口打开的程序，支持搜索、滚动多选、
-  浏览 EXE、手动输入（自动截取文件名）。
-- 新增示例素材 `自动切页演示`（V1P）：全屏或名单窗口在前台 → 游戏页；仅后台有窗口 → 后台页；
-  否则桌面页；`null` 与 `false` 分开处理。
+- `lhws-progress` 安装进度改用 Tauri v2 事件推送（释放锁后 `Emitter::emit`），前端 `useLhwsProgress.ts` 去除 300ms 常驻轮询并保留回退兜底与防竞态清理；`capabilities/default.json` 显式补充 `core:event:default`。
+- 新增共享组合式函数 `useThemes.ts`，统一 `App.vue` 与 `MaterialsPage.vue` 的 `list_themes` / `assets_dir` 状态；`onResized` 调试日志限为 `DEV`。
+- 新增安全 RAII 模块 `process_util.rs`（`ToolHelpSnapshot` 自动 `CloseHandle`），替换 `activity.rs`、`fps_window.rs`、`handoff.rs` 中 3 处重复的 `CreateToolhelp32Snapshot`。
+- `online.rs` 改用 `serde::Serialize` + `toml::to_string_pretty` 替换手写 TOML 序列化。
+- `pipeline.rs` 缓存 `FPS_FIELDS_JSON`（`LazyLock`），并将 `pull_js()` 的每秒 `scan()` 改为启动扫描 + `MutationObserver` 按需刷新。
+- 构建配置：启用自带 `rust-lld.exe` 链接器（`.cargo/config.toml`）、`[profile.release]` 改为 `lto = "thin"` + `codegen-units = 4`、dev 依赖启用 `opt-level = 2`。
 
-### 素材、技能与图标
+### 技能与自检脚本
 
-- 列表警告标志改用内置图标 `line-md:alert`（三角形感叹号），颜色取主题警告色 `--warn`；
-  覆盖**进阶数据、FPS、程序检测**三类扩展（此前只有进阶数据，且是 CSS 拼三角）。
-- 素材提示词与 `jiadian-monitor-skills` 技能同步：
-  - 开工必问三个可选扩展（进阶原始传感器 / 自动切页 / FPS）；需要时先交对应文件：
-    进阶快照、`activity.json`、`fps-snapshot.json`，缺文件先停在提问，不猜字段或名单标识。
-  - 补充页面组接口；在线素材新增 `POST /fps`、`GET /activity`、`POST /advanced`、`/fps/window` 用法与来源限制。
-  - 指标字典修正“FPS 不提供”的过时说明并对齐 v1.1.1；明确一个主题可同时提供
-    `v1p`（320×170）与 `v2`（320×240）并分别校验。
-- 随包附带 7 个新主题、13 份页面：
-  - `霓虹帧率（FPS测试专用）`、`终端帧率（FPS测试专用）`、`仪表帧率（FPS测试专用）`：各含 v1p / v2。
-    日常只显示 CPU / 内存 / GPU 等基础数据、不显示 FPS；识别到全屏或名单程序有窗口运行后切到帧率模式，
-    FPS 为主、CPU 保留为副卡。
-  - `传感器矩阵（进阶数据测试专用）`、`硬件探针（进阶数据测试专用）`、`工程蓝图（进阶数据测试专用）`：
-    各含 v1p / v2，只走进阶通道显示 CPU 频率（GHz，`Cores (Average)`，缺失显示 `—`）。
-  - `自动切页演示`（v1p）及说明文档。
-- 多状态素材约束：运行时切换出的每个状态都必须支持 `?state=<名称>` 同步强制进入（不依赖接口），
-  逐状态运行 `check_material.py --param state=<名称>` 并截图校准；新增 `--param` 选项到校验脚本，
-  避免只验默认态。三套 FPS 测试素材（日常/帧率）与自动切页演示（桌面/游戏/后台）均已逐态通过。
-- 全部新增素材均通过静态契约与无头渲染校验。
-
-### 设置与文案
-
-- 设置项说明统一精简：去掉括号补充、重复解释与不必要的行话，涉及静默启动、收托盘、高刷模式、
-  CPU 占用率自算、FPS、日志、单位、关于等；仅改文案，不改行为与默认值。
-
-### 稳定性与性能
-
-- PresentMon 下载改走 LibreHardwareService 的成熟下载链路，修复此前单源下载失败后没有换源与重试的问题；
-  安装失败改为写 warn 日志，便于定位。
-- 程序检测进程快照做 900 ms 缓存并只保留有窗口进程；`/activity` 单次响应约 196 字节。
-- 素材无请求时 FPS 采集器 4 秒后自动停止；随包 FPS 素材已做到日常态不申请、不启动采集器。
-- 实测（Release，未连接设备、无渲染）：空闲稳定后约 1.4% 单核、内存约 37 MB；
-  1 Hz 取数（metrics + units + peripherals + activity + 过滤后的 advanced）约 1.9% 单核；
-  10 Hz 压力约 1.5% 单核、内存稳定在 39 MB 左右；启动最初 3 秒平均约 4.7% 单核。
+- 对照 `v1.1.4` 源码纠偏 `SKILL.md` 与参考文档（`10013` 错误码、`advanced-request` OR 过滤、FPS 权限与 `paused`、`pull_js()`/`fps_groups.js`、`GET /`/`/settings`/`/activity`、`A14` 汇总表、25 套内置主题与 `screenshot.py` 边界）。
+- `check_material.py` 修复 `--param` 解析 bug、合并 `--help` 扩展参数说明、消除重复读盘并替换为 `pathlib.Path.read_text`（保持 `sync_base.py --check` 为最新）。
+- `add_manifest.py` 改为 `pathlib.Path.read_text` 并复用已读取 HTML。
 
 ### 升级提示
 
-- 便携版：用新的 `jiadian-monitor-v1.1.1.zip` 覆盖到原目录即可；`settings.ini`、`activity.json`
-  与 `assets/` 中已有主题不会被删除，原设置保留。
-- FPS 与程序检测默认关闭，需要时在「设置 → 性能与数据源」里开启；FPS 首次使用需点击「下载并校验」。
-- 云端 Release 的 zip 只收录程序图标，不包含主题素材；需要随包素材请使用本地完整包。
+- 便携版：用新的 `jiadian-monitor-v1.1.4.zip` 覆盖到原目录即可；`settings.ini`、`activity.json` 与 `assets/` 中已有主题不会被删除，原设置保留。

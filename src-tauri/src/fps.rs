@@ -175,6 +175,11 @@ pub fn shutdown() {
     c.closing = true;
     WAKE.notify_all();
     let _wait = WAKE.wait_timeout_while(c, Duration::from_millis(1000), |c| c.running);
+    // 退出后顺手清掉残留采集会话（含上次异常退出的）；只清本程序前缀。
+    let stopped = crate::fps_process::cleanup_stale_sessions();
+    if stopped > 0 {
+        crate::logging::info(&format!("退出：已清理 {stopped} 个残留 FPS 采集会话"));
+    }
 }
 
 pub(crate) fn current_window() -> Value {

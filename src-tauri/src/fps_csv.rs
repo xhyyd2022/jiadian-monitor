@@ -269,7 +269,7 @@ impl Chain {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Rate {
     count: usize,
     ms: f64,
@@ -356,6 +356,8 @@ impl Collector {
 pub struct WindowCollector {
     header: Option<Header>,
     chains: BTreeMap<(u32, u64), Chain>,
+    /// 当前主链。多条链计数接近时不来回切换，只有挑战者明显更活跃才换。
+    preferred: Option<(u32, u64)>,
 }
 
 impl WindowCollector {
@@ -366,6 +368,7 @@ impl WindowCollector {
         if line.contains("ProcessID") && cells.iter().any(|s| s == "ProcessID") {
             self.header = Header::new(&cells);
             self.chains.clear();
+            self.preferred = None;
             return;
         }
         if allowed.is_empty() { return; }
@@ -379,13 +382,16 @@ impl WindowCollector {
     }
 
     /// 在候选进程里挑最活跃的一条链，返回 (提交帧的进程号, 最近帧时间, 字段)。
+    ///
+    /// 若当前主链仍新鲜，挑战者必须在提交或显示样本数上都不少于它、且至少一项达到
+    /// 1.5 倍才切换（滞回），避免 144/165 这类相邻帧率或多条 UI 链造成主值抖动。
     pub fn latest(
-        &self,
+        &mut self,
         allowed: &std::collections::HashSet<u32>,
         now: Instant,
     ) -> Option<(u32, Instant, Value)> {
         if allowed.is_empty() { return None; }
-        let best = self.chains.iter().filter_map(|(&(pid, address), chain)| {
+        let ranked: Vec<_> = self.chains.iter().filter_map(|(&(pid, address), chain)| {
             if !allowed.contains(&pid) { return None; }
             let last = chain.samples.back()?.at;
             if !fresh(last, now) { return None; }
@@ -394,13 +400,30 @@ impl WindowCollector {
                 p.add(s.presented);
                 d.add(s.displayed);
             }
-            Some(((d.count, p.count, last, address), pid, chain, p, d))
-        }).max_by_key(|c| c.0);
-        let ((_, _, last, _), pid, chain, p, d) = best?;
+            Some((((d.count, p.count, last, address)), (pid, address), chain, p, d))
+        }).collect();
+        let best = ranked.iter().max_by_key(|c| c.0)?;
+        let current = self.preferred.and_then(|key| ranked.iter().find(|c| c.1 == key));
+        let chosen = match current {
+            Some(cur) if cur.1 != best.1 => {
+                // 滞回：挑战者的显示/提交样本都不少于当前主链，且至少一项达到 1.5 倍才换主链。
+                let ((cd, cp, _, _), _, _, _, _) = cur;
+                let ((bd, bp, _, _), _, _, _, _) = best;
+                if bd >= cd && bp >= cp && (bd * 2 >= cd * 3 || bp * 2 >= cp * 3) {
+                    best
+                } else {
+                    cur
+                }
+            }
+            Some(cur) => cur,
+            None => best,
+        };
+        let ((_, _, last, _), key, chain, p, d) = chosen;
         let mut result = chain.latest.clone();
         p.insert(&mut result, "presentedFps");
         d.insert(&mut result, "displayedFps");
-        Some((pid, last, Value::Object(result)))
+        self.preferred = Some(*key);
+        Some((key.0, *last, Value::Object(result)))
     }
 }
 
@@ -757,6 +780,32 @@ mod tests {
         assert_eq!(parse(field, datetime), Some(json!(datetime)));
         assert_eq!(parse(field, "1.25"), Some(json!(1.25)));
     }
+    #[test]
+    fn window_collector_hysteresis_keeps_main_chain_until_challenger_is_clearly_busier() {
+        let now = Instant::now();
+        let mut wc = WindowCollector::default();
+        let header = "Application,ProcessID,SwapChainAddress,TimeInMs,MsBetweenPresents,MsBetweenDisplayChange";
+        wc.push(header, &Default::default(), now);
+        let allowed: std::collections::HashSet<u32> = [10u32, 20].into_iter().collect();
+        for i in 0..10 {
+            wc.push(&format!("app.exe,10,0xA,{},10,10", i * 10), &allowed, now);
+        }
+        for i in 0..9 {
+            wc.push(&format!("child.exe,20,0xB,{},10,10", i * 10), &allowed, now);
+        }
+        assert_eq!(wc.latest(&allowed, now).unwrap().0, 10);
+        // 挑战者仅略多（12 vs 10，未到 1.5 倍），保持当前主链。
+        for i in 9..12 {
+            wc.push(&format!("child.exe,20,0xB,{},10,10", i * 10), &allowed, now);
+        }
+        assert_eq!(wc.latest(&allowed, now).unwrap().0, 10);
+        // 挑战者达到 16 vs 10，明显更活跃，切换。
+        for i in 12..16 {
+            wc.push(&format!("child.exe,20,0xB,{},10,10", i * 10), &allowed, now);
+        }
+        assert_eq!(wc.latest(&allowed, now).unwrap().0, 20);
+    }
+
     #[test]
     fn window_collector_picks_most_active_child_presenter_and_respects_allowed() {
         let now = Instant::now();

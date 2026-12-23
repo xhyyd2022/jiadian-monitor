@@ -105,18 +105,18 @@ const presets: Preset[] = [
 const presetColors = presets.map((p) => p.color);
 
 const colorFields: { key: keyof Palette; label: string; hint: string }[] = [
-  { key: "bg", label: "窗口背景", hint: "最底层背景色" },
-  { key: "side", label: "侧栏", hint: "标题栏 / 侧栏" },
-  { key: "panel", label: "卡片", hint: "卡片与弹窗表面" },
-  { key: "line", label: "边框", hint: "分隔线与控件边框" },
+  { key: "bg", label: "窗口背景", hint: "最底层背景" },
+  { key: "side", label: "侧栏", hint: "标题栏与侧栏" },
+  { key: "panel", label: "卡片", hint: "卡片与弹窗底色" },
+  { key: "line", label: "边框", hint: "分隔线与边框" },
   { key: "fg", label: "主文字", hint: "标题与正文" },
-  { key: "sub", label: "次文字", hint: "说明与辅助信息" },
-  { key: "accent", label: "强调色", hint: "主按钮 / 选中 / 链接" },
-  { key: "button", label: "次按钮", hint: "普通按钮背景" },
-  { key: "buttonHover", label: "次按钮悬停", hint: "普通按钮 hover" },
-  { key: "danger", label: "危险", hint: "删除 / 错误" },
-  { key: "ok", label: "成功", hint: "完成 / 已连接" },
-  { key: "warn", label: "警告", hint: "警告 / 注意" },
+  { key: "sub", label: "次文字", hint: "辅助说明文字" },
+  { key: "accent", label: "强调色", hint: "主按钮与选中状态" },
+  { key: "button", label: "次按钮", hint: "普通按钮底色" },
+  { key: "buttonHover", label: "按钮悬停", hint: "鼠标放上去的颜色" },
+  { key: "danger", label: "危险", hint: "删除与错误提示" },
+  { key: "ok", label: "成功", hint: "完成与已连接" },
+  { key: "warn", label: "警告", hint: "提醒与注意" },
 ];
 
 const fitOptions = [
@@ -270,13 +270,13 @@ const contrastWarn = computed(() => contrast.value < 4.5);
 
       <template v-if="config.mode === 'standard'">
         <div class="ap-row">
-          <span class="ap-label">算法</span>
+          <span class="ap-label">配色风格</span>
           <div class="ap-content algo-line">
             <el-select
               :model-value="config.algorithm"
               size="small"
               class="algo-select"
-              aria-label="取色算法"
+              aria-label="配色风格"
               @change="chooseAlgorithm"
             >
               <el-option
@@ -291,7 +291,7 @@ const contrastWarn = computed(() => contrast.value < 4.5);
         </div>
 
         <div class="ap-row">
-          <span class="ap-label">种子色</span>
+          <span class="ap-label">主题色</span>
           <div class="ap-content">
             <div class="seed-line">
               <el-color-picker
@@ -301,8 +301,8 @@ const contrastWarn = computed(() => contrast.value < 4.5);
                 size="small"
                 class="seed-picker"
                 :style="{ '--seed-color': seedColor }"
-                title="选种子色，自动生成深 / 浅两套配色"
-                aria-label="主题种子色"
+                title="选一个喜欢的颜色，自动搭配深浅两套主题"
+                aria-label="主题色"
                 @change="setSeed"
               />
               <div class="seed-swatches">
@@ -331,7 +331,7 @@ const contrastWarn = computed(() => contrast.value < 4.5);
                 @click="resetAll"
               >恢复默认</el-button>
             </div>
-            <p class="ap-hint">选定颜色后自动生成配色；逐项调整请切换到「高级」。</p>
+            <p class="ap-hint">选个颜色自动配好整套界面；想逐项微调点上面「高级」。</p>
           </div>
         </div>
       </template>
@@ -392,7 +392,7 @@ const contrastWarn = computed(() => contrast.value < 4.5);
         <div class="ap-content bg-content">
           <div class="bg-meta">
             <span class="bg-name" :title="imageName">{{ imageName }}</span>
-            <span class="bg-hint">支持 PNG / JPG / WebP，最大 8 MB，保存在 theme.toml 同目录。</span>
+            <span class="bg-hint">PNG / JPG / WebP，最大 8 MB。</span>
           </div>
           <div class="bg-actions">
             <el-button size="small" :loading="imageBusy" @click="pickBackground">
@@ -551,7 +551,7 @@ const contrastWarn = computed(() => contrast.value < 4.5);
             </div>
           </div>
         </div>
-        <p class="pack-foot">修改 theme.toml 后需重启生效；整个 Theme 文件夹可直接备份或分享。</p>
+        <p class="pack-foot">手动改过文件后重启生效；整个 <code>Theme</code> 文件夹可以直接备份或分享。</p>
       </div>
     </template>
 

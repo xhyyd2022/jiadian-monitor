@@ -388,7 +388,7 @@ fn save_in(
         url_v2,
         advanced,
     };
-    let text = render_source(&src);
+    let text = render_source(&src)?;
     let dst = dir.join(format!("{id}.{EXT}"));
     let tmp = dir.join(format!(".{id}.{EXT}.tmp-{}", std::process::id()));
     fs::write(&tmp, text.as_bytes()).map_err(|e| format!("写临时文件失败：{e}"))?;
@@ -400,53 +400,34 @@ fn save_in(
     Ok(src)
 }
 
-/// 生成 TOML 文本：标题/描述用单行基本字符串（换行转义），两个硬件各一个表。
-fn render_source(src: &OnlineSource) -> String {
-    let mut s = format!("title = {}\n", toml_string(&src.title));
-    if !src.description.is_empty() {
-        s.push_str(&format!(
-            "description = {}\n",
-            toml_string(&src.description)
-        ));
-    }
-    if let Some(url) = &src.url_v1p {
-        s.push_str(&format!("\n[v1p]\nurl = {}\n", toml_string(url)));
-    }
-    if let Some(url) = &src.url_v2 {
-        s.push_str(&format!("\n[v2]\nurl = {}\n", toml_string(url)));
-    }
-    if let Some(a) = &src.advanced {
-        s.push_str(&format!(
-            "\n[advanced]\nenabled = {}\nall = {}\n",
-            a.enabled, a.all
-        ));
-        s.push_str(&format!("hardware_types = {}\n", toml_string_array(&a.hardware_types)));
-        s.push_str(&format!("sensor_types = {}\n", toml_string_array(&a.sensor_types)));
-        s.push_str(&format!("identifiers = {}\n", toml_string_array(&a.identifiers)));
-    }
-    s
+#[derive(Serialize)]
+struct OnlineToml<'a> {
+    title: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    v1p: Option<UrlSection<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    v2: Option<UrlSection<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    advanced: Option<&'a crate::advanced::AdvancedRequest>,
 }
 
-fn toml_string_array(v: &[String]) -> String {
-    format!("[{}]", v.iter().map(|s| toml_string(s)).collect::<Vec<_>>().join(", "))
+#[derive(Serialize)]
+struct UrlSection<'a> {
+    url: &'a str,
 }
 
-fn toml_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+/// 生成 TOML 文本：交由 `toml` crate 序列化，确保转义与表结构规范一致。
+fn render_source(src: &OnlineSource) -> Result<String, String> {
+    let doc = OnlineToml {
+        title: &src.title,
+        description: (!src.description.is_empty()).then_some(src.description.as_str()),
+        v1p: src.url_v1p.as_deref().map(|url| UrlSection { url }),
+        v2: src.url_v2.as_deref().map(|url| UrlSection { url }),
+        advanced: src.advanced.as_ref(),
+    };
+    toml::to_string_pretty(&doc).map_err(|e| format!("TOML 序列化失败：{e}"))
 }
 
 fn delete_in(dir: &Path, id: &str) -> Result<(), String> {

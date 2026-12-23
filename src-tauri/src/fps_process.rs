@@ -7,12 +7,14 @@
 //! https://github.com/GameTechDev/PresentMon/blob/v2.6.1/PresentMon/CsvOutput.cpp
 //! https://learn.microsoft.com/windows/win32/api/shellapi/ns-shellapi-shellexecuteinfow
 //!
-//! Admin mode is ONE bounded 15-second capture, with no automatic renewal/UAC.
-//! The medium-integrity application cannot reliably terminate a high-integrity
-//! child. `--timed --terminate_after_timed` lets PresentMon flush/stop its own
-//! ETW session. Stop immediately suppresses callbacks, but joining the worker
-//! can take the remaining capture duration plus PresentMon's shutdown time.
-//! A pending secure-desktop UAC dialog can only be dismissed by the user.
+//! Admin mode: when the main app is already elevated, PresentMon inherits the
+//! token and streams stdout like regular mode. Otherwise one UAC elevation
+//! launches this exe with `--fps-admin-helper <out> <stop> <parent_pid> <pm>`,
+//! which runs PresentMon continuously and appends its stdout to a temp file.
+//! The helper exits when the stop file appears or the parent process exits;
+//! the parent waits for it instead of terminating across integrity levels.
+//! Stop immediately suppresses callbacks, and a pending secure-desktop UAC
+//! dialog can only be dismissed by the user.
 //! Regular mode streams stdout and posts WM_QUIT only to its own PID's hidden
 //! message window, with a private kill-on-close job as a last-resort safeguard.
 
@@ -57,7 +59,6 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
 OR OTHER DEALINGS IN THE SOFTWARE.
 "#;
 const POLL: Duration = Duration::from_millis(25);
-const ADMIN_SECONDS: u32 = 15;
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
@@ -71,6 +72,80 @@ fn unique_name() -> String {
             .as_nanos(),
         SERIAL.fetch_add(1, Ordering::Relaxed)
     )
+}
+
+/// 只清理本程序命名的诊断 / 采集会话，不碰其它软件的 ETW 会话。
+fn own_session_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("jiadian-fps-")
+        || lower.starts_with("jiadian-diag-")
+        || lower.starts_with("jd-diag-")
+}
+
+/// 清理上次异常退出 / 诊断遗留的 ETW 会话。
+///
+/// 这些会话没有消费者时会占着缓冲区并造成全机事件丢失，进而让新的
+/// PresentMon 会话收不到帧。只在启动和退出时清理本程序前缀的会话。
+#[cfg(windows)]
+pub fn cleanup_stale_sessions() -> usize {
+    // 直接声明 advapi32 的两个导出，避免为一个诊断清理功能引入 windows-sys 的 ETW 特性。
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn QueryAllTracesW(properties: *mut *mut u8, count: u32, out: *mut u32) -> u32;
+        fn ControlTraceW(trace: u64, name: *const u16, props: *mut u8, control: u32) -> u32;
+    }
+    const BUF: usize = 4096;
+    const MAX: usize = 128;
+    const LOGGER_NAME_OFFSET: usize = 116;
+    const CONTROL_STOP: u32 = 1;
+    #[repr(align(8))]
+    struct Aligned([u8; BUF]);
+    let mut bufs: Vec<Aligned> = (0..MAX).map(|_| Aligned([0u8; BUF])).collect();
+    let mut ptrs: Vec<*mut u8> = Vec::with_capacity(MAX);
+    for buf in bufs.iter_mut() {
+        let p = buf.0.as_mut_ptr();
+        unsafe {
+            // WNODE_HEADER.BufferSize 位于结构开头（u32）。
+            std::ptr::write_unaligned(p as *mut u32, BUF as u32);
+        }
+        ptrs.push(p);
+    }
+    let mut count = 0u32;
+    let rc = unsafe { QueryAllTracesW(ptrs.as_mut_ptr(), MAX as u32, &mut count) };
+    if rc != 0 {
+        return 0;
+    }
+    let mut stopped = 0usize;
+    for i in 0..(count as usize).min(MAX) {
+        let p = ptrs[i];
+        unsafe {
+            let off = std::ptr::read_unaligned(p.add(LOGGER_NAME_OFFSET) as *const u32) as usize;
+            if off < 8 || off + 4 >= BUF {
+                continue;
+            }
+            let np = p.add(off) as *const u16;
+            let mut len = 0usize;
+            while len < 512 && *np.add(len) != 0 {
+                len += 1;
+            }
+            let name = String::from_utf16_lossy(std::slice::from_raw_parts(np, len));
+            if !own_session_name(&name) {
+                continue;
+            }
+            let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+            std::ptr::write_unaligned(p as *mut u32, BUF as u32);
+            let r = ControlTraceW(0, wide.as_ptr(), p, CONTROL_STOP);
+            if r == 0 {
+                stopped += 1;
+            }
+        }
+    }
+    stopped
+}
+
+#[cfg(not(windows))]
+pub fn cleanup_stale_sessions() -> usize {
+    0
 }
 
 fn cache_dir() -> Result<PathBuf, String> {
@@ -152,7 +227,9 @@ pub fn run(admin: bool, stop: impl Fn() -> bool, on_line: impl FnMut(&str)) -> R
         if stop() {
             return Ok(());
         }
-        if admin {
+        // 主程序已提权时，PresentMon 直接继承管理员令牌，走连续 stdout 管道即可；
+        // 只有主程序未提权而用户勾选管理员采集时，才走一次 UAC 的辅助进程（持续运行，停止即退出）。
+        if admin && !is_elevated() {
             return win::run_admin(&path, &stop, on_line);
         }
         win::run_regular(&path, &stop, on_line)
@@ -160,6 +237,88 @@ pub fn run(admin: bool, stop: impl Fn() -> bool, on_line: impl FnMut(&str)) -> R
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
         let _ = (admin, stop, on_line);
+        Err("FPS 采集仅支持 Windows x64".into())
+    }
+}
+
+/// 当前进程是否已经以管理员（高完整性）身份运行。
+pub fn is_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::Security::{
+            GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        unsafe {
+            let mut token = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return false;
+            }
+            let mut elev: TOKEN_ELEVATION = std::mem::zeroed();
+            let mut len = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                (&raw mut elev).cast(),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut len,
+            ) != 0;
+            CloseHandle(token);
+            ok && elev.TokenIsElevated != 0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// 管理员采集辅助进程：由提权后的本程序以 `--fps-admin-helper` 启动，
+/// 持续运行 PresentMon（带管理员令牌）并把 stdout 逐行写入输出文件；
+/// 父进程写入停止文件或父进程退出时结束 PresentMon 并退出。
+pub fn run_admin_helper(
+    path: &Path,
+    out: &Path,
+    stop_file: &Path,
+    parent_pid: u32,
+) -> Result<(), String> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        use std::io::Write;
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        let _verified = verified_file(path)?;
+        if !path.with_file_name(LICENSE_NAME).is_file() {
+            return Err("PresentMon 许可文件缺失，请点击安装修复".into());
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(out)
+            .map_err(|e| format!("打开管理员采集输出失败，{e}"))?;
+        let parent = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, parent_pid) };
+        let should_stop = || {
+            if stop_file.exists() {
+                return true;
+            }
+            !parent.is_null() && unsafe { WaitForSingleObject(parent, 0) == WAIT_OBJECT_0 }
+        };
+        let result = win::run_regular(path, &should_stop, |line| {
+            let _ = file.write_all(line.as_bytes());
+            let _ = file.write_all(b"\n");
+            let _ = file.flush();
+        });
+        if !parent.is_null() {
+            unsafe { CloseHandle(parent) };
+        }
+        result
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = (path, out, stop_file, parent_pid);
         Err("FPS 采集仅支持 Windows x64".into())
     }
 }
@@ -233,7 +392,7 @@ fn sha256(reader: &mut impl Read) -> Result<String, String> {
     }
 }
 
-fn capture_args(session: &str, output: Option<&Path>) -> Vec<std::ffi::OsString> {
+fn capture_args(session: &str) -> Vec<std::ffi::OsString> {
     use std::ffi::OsString;
     let mut args: Vec<OsString> = crate::fps_csv::CSV_ARGS
         .iter()
@@ -243,18 +402,8 @@ fn capture_args(session: &str, output: Option<&Path>) -> Vec<std::ffi::OsString>
         "--no_console_stats".into(),
         "--session_name".into(),
         session.into(),
+        "--output_stdout".into(),
     ]);
-    if let Some(path) = output {
-        args.extend([
-            "--output_file".into(),
-            path.as_os_str().into(),
-            "--timed".into(),
-            ADMIN_SECONDS.to_string().into(),
-            "--terminate_after_timed".into(),
-        ]);
-    } else {
-        args.push("--output_stdout".into());
-    }
     args
 }
 
@@ -403,7 +552,7 @@ mod win {
         let session = unique_name();
         let job = job()?;
         let child = Command::new(path)
-            .args(capture_args(&session, None))
+            .args(capture_args(&session))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -605,28 +754,27 @@ mod win {
         Ok(Handle(info.hProcess))
     }
 
-    // Always wait for the bounded child on error or callback panic as well.
-    // No TerminateProcess on a runas handle: Windows does not promise terminate
-    // rights across integrity levels. The official CLI's timer owns cleanup.
-    struct TimedChild(Handle);
-    impl Drop for TimedChild {
+    struct ElevatedChild(Handle);
+    impl Drop for ElevatedChild {
         fn drop(&mut self) {
+            // 跨完整性级别不能 TerminateProcess；父进程已写停止文件，这里只等辅助进程正常收尾。
             unsafe {
-                WaitForSingleObject(self.0.0, windows_sys::Win32::System::Threading::INFINITE);
+                WaitForSingleObject(self.0.0, 3000);
             }
         }
     }
+
+    /// 非提权主程序：通过一次 UAC 启动自身辅助进程持续采集；停止文件/父进程退出时收尾。
     pub(super) fn run_admin(
         path: &Path,
         stop: &impl Fn() -> bool,
         mut on_line: impl FnMut(&str),
     ) -> Result<(), String> {
+        use std::ffi::OsString;
         let session = unique_name();
-        let output = RemoveFile(
-            path.parent()
-                .ok_or("PresentMon 缓存目录缺失")?
-                .join(format!("{session}.csv")),
-        );
+        let dir = path.parent().ok_or("PresentMon 缓存目录缺失")?;
+        let output = RemoveFile(dir.join(format!("{session}.csv")));
+        let stop_file = RemoveFile(dir.join(format!("{session}.stop")));
         // Pre-create under the normal user's identity so an alternate admin
         // account's output remains readable/removable by this application.
         OpenOptions::new()
@@ -634,55 +782,65 @@ mod win {
             .create_new(true)
             .open(&output.0)
             .map_err(|e| format!("创建管理员采集文件失败，{e}"))?;
+        let _ = std::fs::remove_file(&stop_file.0);
         if stop() {
             return Ok(());
         }
-        let args = capture_args(&session, Some(&output.0));
-        let process = TimedChild(elevate(path, &args)?);
+        let exe = std::env::current_exe().map_err(|e| format!("定位主程序失败，{e}"))?;
+        let args: Vec<OsString> = vec![
+            "--fps-admin-helper".into(),
+            output.0.as_os_str().to_owned(),
+            stop_file.0.as_os_str().to_owned(),
+            std::process::id().to_string().into(),
+            path.as_os_str().to_owned(),
+        ];
+        let process = ElevatedChild(elevate(&exe, &args)?);
         let mut input = File::open(&output.0).map_err(|e| format!("打开采集结果失败，{e}"))?;
         let mut lines = Lines::default();
         let mut buffer = [0u8; 16384];
         let mut stopping = false;
+        let signal_stop = || {
+            let _ = std::fs::write(&stop_file.0, b"stop");
+        };
         loop {
             stopping |= stop();
-            if !stopping {
-                // File output is UTF-8 BOM and buffered by the upstream CRT.
-                // Poll without assuming it flushes every frame as stdout does.
-                for _ in 0..16 {
-                    if stop() {
-                        stopping = true;
-                        break;
-                    }
-                    let n = input
-                        .read(&mut buffer)
-                        .map_err(|e| format!("读取管理员采集结果失败，{e}"))?;
-                    if n == 0 {
-                        break;
-                    }
-                    lines.feed(&buffer[..n], &mut |line| {
-                        if !stop() {
-                            on_line(line);
-                        }
-                    })?;
+            if stopping {
+                signal_stop();
+                unsafe { WaitForSingleObject(process.0.0, 3000) };
+                return Ok(());
+            }
+            for _ in 0..16 {
+                if stop() {
+                    stopping = true;
+                    break;
                 }
+                let n = input
+                    .read(&mut buffer)
+                    .map_err(|e| format!("读取管理员采集结果失败，{e}"))?;
+                if n == 0 {
+                    break;
+                }
+                lines.feed(&buffer[..n], &mut |line| {
+                    if !stop() {
+                        on_line(line);
+                    }
+                })?;
             }
             match unsafe { WaitForSingleObject(process.0.0, POLL.as_millis() as u32) } {
                 WAIT_TIMEOUT => continue,
                 WAIT_OBJECT_0 => break,
-                _ => return Err(error("等待 PresentMon 管理员进程失败")),
+                _ => return Err(error("等待管理员采集进程失败")),
             }
         }
         if stopping || stop() {
+            signal_stop();
             return Ok(());
         }
-        // Consume the last buffer after fclose and graceful ETW teardown.
+        // 辅助进程意外退出：读完剩余输出，报告错误码。
         loop {
-            if stop() {
-                return Ok(());
-            }
             let n = input
                 .read(&mut buffer)
-                .map_err(|e| format!("读取最终 CSV 失败，{e}"))?;
+                .map_err(|e| format!("读取最终采集结果失败，{e}"))?;
             if n == 0 {
                 break;
             }
@@ -699,15 +857,13 @@ mod win {
         });
         let mut code = 0;
         if unsafe { GetExitCodeProcess(process.0.0, &mut code) } == 0 {
-            return Err(error("获取 PresentMon 退出状态失败"));
+            return Err(error("获取管理员采集进程退出状态失败"));
         }
         if code != 0 {
             return Err(format!(
-                "PresentMon 管理员采集退出，错误码 {code}。请检查 ETW 权限和安全软件设置"
+                "管理员采集辅助进程退出，错误码 {code}。请检查 ETW 权限和安全软件设置"
             ));
         }
-        // Drop order closes input, waits/closes this exact child, then removes
-        // this run's CSV. No instance-name or process-name global cleanup.
         Ok(())
     }
 
@@ -728,7 +884,7 @@ mod win {
                 );
             }
             assert_eq!(
-                *parameters(&["--timed".into(), "15".into()]).last().unwrap(),
+                *parameters(&["--units".into(), "auto".into()]).last().unwrap(),
                 0
             );
         }
@@ -798,31 +954,24 @@ mod tests {
     }
     #[test]
     fn arguments_capture_all_pids_and_never_restart_or_replace_sessions() {
-        for output in [None, Some(Path::new("C:/test/含空格 out.csv"))] {
-            let args = capture_args("unique-test-session", output);
-            for forbidden in [
-                "--process_id",
-                "--process_name",
-                "--restart_as_admin",
-                "--stop_existing_session",
-                "--terminate_existing_session",
-            ] {
-                assert!(!args.iter().any(|a| a == forbidden));
-            }
-            assert_eq!(args.iter().filter(|a| *a == "--session_name").count(), 1);
-            assert_eq!(
-                args.iter().filter(|a| *a == "--no_console_stats").count(),
-                1
-            );
-            assert_eq!(
-                args.iter().any(|a| a == "--output_stdout"),
-                output.is_none()
-            );
-            assert_eq!(
-                args.iter().any(|a| a == "--terminate_after_timed"),
-                output.is_some()
-            );
+        let args = capture_args("unique-test-session");
+        for forbidden in [
+            "--process_id",
+            "--process_name",
+            "--restart_as_admin",
+            "--stop_existing_session",
+            "--terminate_existing_session",
+            "--timed",
+            "--terminate_after_timed",
+        ] {
+            assert!(!args.iter().any(|a| a == forbidden));
         }
+        assert_eq!(args.iter().filter(|a| *a == "--session_name").count(), 1);
+        assert_eq!(
+            args.iter().filter(|a| *a == "--no_console_stats").count(),
+            1
+        );
+        assert!(args.iter().any(|a| a == "--output_stdout"));
     }
     #[test]
     fn lines_preserve_split_utf8_bom_crlf_and_final_fragment() {
@@ -848,6 +997,15 @@ mod tests {
     #[test]
     fn session_names_are_unique() {
         assert_ne!(unique_name(), unique_name());
+    }
+    #[test]
+    fn stale_cleanup_only_targets_own_prefixes() {
+        assert!(own_session_name("jiadian-fps-123-abc-0"));
+        assert!(own_session_name("jiadian-diag-x"));
+        assert!(own_session_name("JD-DIAG-pipe2"));
+        assert!(!own_session_name("PresentMon"));
+        assert!(!own_session_name("NT Kernel Logger"));
+        assert!(!own_session_name("Eventlog-Security"));
     }
     #[cfg(windows)]
     #[test]

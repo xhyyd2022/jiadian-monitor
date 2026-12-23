@@ -1,0 +1,7 @@
+# Windows MSVC 快速链接配置：复用 rustup sysroot 内置的 rust-lld.exe（无需额外安装或硬编码路径）。
+# 说明（rustc 1.96.0 实测）：
+# - `-C linker-flavor=msvc-lld` 与 `-C linker-features=+lld` 在 stable 上仍为 unstable；
+# - 直接指定 `linker = "rust-lld.exe"` 会自动走 `-flavor link` 模式并从 sysroot 解析；
+# - 不要指向 `gcc-ld/lld-link.exe` 包装器，rustc 会对其重复传 `-flavor link` 导致报错。
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
