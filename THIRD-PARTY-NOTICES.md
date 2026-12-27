@@ -1,6 +1,6 @@
 # 第三方开源组件与许可证（THIRD-PARTY NOTICES）
 
-佳点监控（jiadian-monitor）v1.0.3 使用下列第三方开源组件。本文件由
+佳点监控（jiadian-monitor）v1.1.5 使用下列第三方开源组件。本文件由
 `app/scripts/gen-third-party.mjs` 依据实际安装/锁定版本生成，升级依赖后请重新生成。
 
 - 本程序自身许可：**PolyForm-Noncommercial-1.0.0**（源码可见的非商业许可，不是 OSI 开源许可），
@@ -59,6 +59,8 @@
 | @tauri-apps/cli | 2.12.2 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri#readme |
 | axe-core | 4.10.0 | MPL-2.0 | https://www.deque.com/axe/ |
 | tauri-build | 2.7.2 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| webview2-com | 0.39.1 | MIT | https://github.com/wravery/webview2-rs |
+| windows | 0.62.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 
 ## 完整依赖清单
 
@@ -75,41 +77,41 @@
 | @floating-ui/core | 1.8.0 | MIT | https://floating-ui.com |
 | @floating-ui/dom | 1.8.0 | MIT | https://floating-ui.com |
 | @floating-ui/utils | 0.2.12 | MIT | https://floating-ui.com |
-| @iconify-icons/line-md | 2.0.0 | MIT | — |
+| @iconify-icons/line-md | 2.0.0 | MIT | https://iconify.design/icon-sets/line-md/ |
 | @iconify/types | 2.0.0 | MIT | https://github.com/iconify/iconify |
 | @iconify/vue | 5.0.3 | MIT | https://iconify.design/ |
 | @jridgewell/sourcemap-codec | 1.6.0 | MIT | https://github.com/jridgewell/sourcemaps/tree/main/packages/sourcemap-codec |
 | @material/material-color-utilities | 0.4.0 | Apache-2.0 | https://github.com/material-foundation/material-color-utilities/tree/main/typescript |
 | @oxc-project/types | 0.153.0 | MIT | https://oxc.rs |
 | @popperjs/core | 2.11.8 | MIT | github:popperjs/popper-core |
-| @rolldown/binding-android-arm-eabi | 1.2.13 | — | — |
-| @rolldown/binding-android-arm64 | 1.2.13 | — | — |
-| @rolldown/binding-darwin-arm64 | 1.2.13 | — | — |
-| @rolldown/binding-darwin-x64 | 1.2.13 | — | — |
-| @rolldown/binding-freebsd-x64 | 1.2.13 | — | — |
-| @rolldown/binding-linux-arm-gnueabihf | 1.2.13 | — | — |
-| @rolldown/binding-linux-arm64-gnu | 1.2.13 | — | — |
-| @rolldown/binding-linux-arm64-musl | 1.2.13 | — | — |
-| @rolldown/binding-linux-ppc64-gnu | 1.2.13 | — | — |
-| @rolldown/binding-linux-s390x-gnu | 1.2.13 | — | — |
-| @rolldown/binding-linux-x64-gnu | 1.2.13 | — | — |
-| @rolldown/binding-linux-x64-musl | 1.2.13 | — | — |
-| @rolldown/binding-openharmony-arm64 | 1.2.13 | — | — |
-| @rolldown/binding-win32-arm64-msvc | 1.2.13 | — | — |
+| @rolldown/binding-android-arm-eabi | 1.2.13 | MIT | — |
+| @rolldown/binding-android-arm64 | 1.2.13 | MIT | — |
+| @rolldown/binding-darwin-arm64 | 1.2.13 | MIT | — |
+| @rolldown/binding-darwin-x64 | 1.2.13 | MIT | — |
+| @rolldown/binding-freebsd-x64 | 1.2.13 | MIT | — |
+| @rolldown/binding-linux-arm-gnueabihf | 1.2.13 | MIT | — |
+| @rolldown/binding-linux-arm64-gnu | 1.2.13 | MIT | — |
+| @rolldown/binding-linux-arm64-musl | 1.2.13 | MIT | — |
+| @rolldown/binding-linux-ppc64-gnu | 1.2.13 | MIT | — |
+| @rolldown/binding-linux-s390x-gnu | 1.2.13 | MIT | — |
+| @rolldown/binding-linux-x64-gnu | 1.2.13 | MIT | — |
+| @rolldown/binding-linux-x64-musl | 1.2.13 | MIT | — |
+| @rolldown/binding-openharmony-arm64 | 1.2.13 | MIT | — |
+| @rolldown/binding-win32-arm64-msvc | 1.2.13 | MIT | — |
 | @rolldown/binding-win32-x64-msvc | 1.2.13 | MIT | https://rolldown.rs/ |
 | @rolldown/pluginutils | 1.0.1 | MIT | https://github.com/rolldown/plugins/tree/main/packages/pluginutils#readme |
 | @tauri-apps/api | 2.12.3 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri#readme |
 | @tauri-apps/cli | 2.12.2 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri#readme |
-| @tauri-apps/cli-darwin-arm64 | 2.12.2 | — | — |
-| @tauri-apps/cli-darwin-x64 | 2.12.2 | — | — |
-| @tauri-apps/cli-linux-arm-gnueabihf | 2.12.2 | — | — |
-| @tauri-apps/cli-linux-arm64-gnu | 2.12.2 | — | — |
-| @tauri-apps/cli-linux-arm64-musl | 2.12.2 | — | — |
-| @tauri-apps/cli-linux-riscv64-gnu | 2.12.2 | — | — |
-| @tauri-apps/cli-linux-x64-gnu | 2.12.2 | — | — |
-| @tauri-apps/cli-linux-x64-musl | 2.12.2 | — | — |
-| @tauri-apps/cli-win32-arm64-msvc | 2.12.2 | — | — |
-| @tauri-apps/cli-win32-ia32-msvc | 2.12.2 | — | — |
+| @tauri-apps/cli-darwin-arm64 | 2.12.2 | Apache-2.0 OR MIT | — |
+| @tauri-apps/cli-darwin-x64 | 2.12.2 | Apache-2.0 OR MIT | — |
+| @tauri-apps/cli-linux-arm-gnueabihf | 2.12.2 | Apache-2.0 OR MIT | — |
+| @tauri-apps/cli-linux-arm64-gnu | 2.12.2 | Apache-2.0 OR MIT | — |
+| @tauri-apps/cli-linux-arm64-musl | 2.12.2 | Apache-2.0 OR MIT | — |
+| @tauri-apps/cli-linux-riscv64-gnu | 2.12.2 | Apache-2.0 OR MIT | — |
+| @tauri-apps/cli-linux-x64-gnu | 2.12.2 | Apache-2.0 OR MIT | — |
+| @tauri-apps/cli-linux-x64-musl | 2.12.2 | Apache-2.0 OR MIT | — |
+| @tauri-apps/cli-win32-arm64-msvc | 2.12.2 | Apache-2.0 OR MIT | — |
+| @tauri-apps/cli-win32-ia32-msvc | 2.12.2 | Apache-2.0 OR MIT | — |
 | @tauri-apps/cli-win32-x64-msvc | 2.12.2 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri#readme |
 | @tauri-apps/plugin-dialog | 2.8.2 | MIT OR Apache-2.0 | https://github.com/tauri-apps/plugins-workspace |
 | @tauri-apps/plugin-opener | 2.7.1 | MIT OR Apache-2.0 | https://github.com/tauri-apps/plugins-workspace |
@@ -143,18 +145,18 @@
 | entities | 7.0.1 | BSD-2-Clause | https://github.com/fb55/entities |
 | estree-walker | 2.0.2 | MIT | https://github.com/Rich-Harris/estree-walker |
 | fdir | 6.5.0 | MIT | https://github.com/thecodrr/fdir#readme |
-| fsevents | 2.3.3 | — | — |
+| fsevents | 2.3.3 | MIT | — |
 | lightningcss | 1.33.0 | MPL-2.0 | https://github.com/parcel-bundler/lightningcss |
-| lightningcss-android-arm64 | 1.33.0 | — | — |
-| lightningcss-darwin-arm64 | 1.33.0 | — | — |
-| lightningcss-darwin-x64 | 1.33.0 | — | — |
-| lightningcss-freebsd-x64 | 1.33.0 | — | — |
-| lightningcss-linux-arm-gnueabihf | 1.33.0 | — | — |
-| lightningcss-linux-arm64-gnu | 1.33.0 | — | — |
-| lightningcss-linux-arm64-musl | 1.33.0 | — | — |
-| lightningcss-linux-x64-gnu | 1.33.0 | — | — |
-| lightningcss-linux-x64-musl | 1.33.0 | — | — |
-| lightningcss-win32-arm64-msvc | 1.33.0 | — | — |
+| lightningcss-android-arm64 | 1.33.0 | MPL-2.0 | — |
+| lightningcss-darwin-arm64 | 1.33.0 | MPL-2.0 | — |
+| lightningcss-darwin-x64 | 1.33.0 | MPL-2.0 | — |
+| lightningcss-freebsd-x64 | 1.33.0 | MPL-2.0 | — |
+| lightningcss-linux-arm-gnueabihf | 1.33.0 | MPL-2.0 | — |
+| lightningcss-linux-arm64-gnu | 1.33.0 | MPL-2.0 | — |
+| lightningcss-linux-arm64-musl | 1.33.0 | MPL-2.0 | — |
+| lightningcss-linux-x64-gnu | 1.33.0 | MPL-2.0 | — |
+| lightningcss-linux-x64-musl | 1.33.0 | MPL-2.0 | — |
+| lightningcss-win32-arm64-msvc | 1.33.0 | MPL-2.0 | — |
 | lightningcss-win32-x64-msvc | 1.33.0 | MPL-2.0 | https://github.com/parcel-bundler/lightningcss |
 | lodash | 4.18.1 | MIT | https://lodash.com/ |
 | lodash-es | 4.18.1 | MIT | https://lodash.com/custom-builds |
@@ -696,11 +698,14 @@
   <https://opensource.org/license/mit>。
 - **Apache-2.0**：保留版权、许可与 NOTICE（如有），并标明修改；全文见
   `licenses/Apache-2.0.txt` 或 <https://www.apache.org/licenses/LICENSE-2.0>。
-- **MPL-2.0**（LibreHardwareService）：文件级 copyleft，修改其源码需以 MPL-2.0 公开该文件；
-  全文见 `licenses/MPL-2.0.txt` 或 <https://mozilla.org/MPL/2.0/>。
+- **MPL-2.0**（LibreHardwareService 及传递依赖 `cssparser`、`cssparser-macros`、`dtoa-short`、
+  `option-ext`、`selectors`、`lightningcss`、`axe-core` 等）：文件级 copyleft，修改其源码需以
+  MPL-2.0 公开对应文件；全文见 `licenses/MPL-2.0.txt` 或 <https://mozilla.org/MPL/2.0/>。
+- **CDLA-Permissive-2.0**（`webpki-roots`）：根证书数据宽松许可，再分发需保留版权与许可声明；
+  见 <https://cdla.dev/permissive-2-0/>。
 - **BSD-2/3-Clause、ISC、Zlib、Unlicense、Unicode-3.0、CC0-1.0、LLVM-exception**：
-  少量传递依赖使用这些许可，均要求保留版权与许可声明；全文随对应 crate 源码分发
-  （crates.io 上各包的 `LICENSE*` 文件），也可在 <https://opensource.org/licenses> 查询。
+  少量传递依赖使用这些许可，均要求保留版权与许可声明；全文随对应包/crate 源码分发
+  （crates.io / npm 上各包的 `LICENSE*` 文件），也可在 <https://opensource.org/licenses> 查询。
 - 标注为 `A OR B` 的组件可按任一许可使用；本程序按 **MIT**（或 **Apache-2.0**）使用
   `MIT OR Apache-2.0` 类组件，不选用其中的 LGPL / copyleft 分支。
 - 各依赖的版权归其各自作者所有；本文件不改变任何第三方许可条款。

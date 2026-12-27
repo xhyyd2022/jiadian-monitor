@@ -112,7 +112,7 @@ pub fn clean_accent(raw: &str) -> String {
 
 /// 界面不透明度下限 60：再低背景图会明显影响文字对比度。
 pub fn clean_opacity(v: i64) -> u8 {
-    v.clamp(60, 100) as u8
+    v.clamp(10, 100) as u8
 }
 
 /// 清洗屏蔽项：设备显示名（Windows/协议库读到的名字），`|` 是列表分隔符，控制字符丢弃。
@@ -708,10 +708,11 @@ mod tests {
         assert_eq!(clean_bg_name("background.PNG"), "background.PNG");
         assert_eq!(clean_bg_name("background.png"), "background.png");
         assert_eq!(clean_bg_name("bg.exe"), "");
-        assert_eq!(clean_opacity(10), 60);
+        assert_eq!(clean_opacity(5), 10);
+        assert_eq!(clean_opacity(10), 10);
         assert_eq!(clean_opacity(101), 100);
         let s = patched(&s, &json!({"appearanceOpacity": 20, "appearanceAccent": "#F97316"}));
-        assert_eq!(s.appearance_opacity, 60);
+        assert_eq!(s.appearance_opacity, 20);
         assert_eq!(s.appearance_accent, "#f97316");
         assert_eq!(s.appearance_bg, "background.png");
     }

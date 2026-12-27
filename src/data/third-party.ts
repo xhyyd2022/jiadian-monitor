@@ -16,6 +16,8 @@ export interface OssGroup {
 export const APP_LICENSE = "PolyForm-Noncommercial-1.0.0";
 export const APP_LICENSE_URL = "https://polyformproject.org/licenses/noncommercial/1.0.0";
 export const NOTICES_FILE = "THIRD-PARTY-NOTICES.md";
+export const NOTICES_URL = "https://github.com/xhyyd2022/jiadian-monitor/blob/main/THIRD-PARTY-NOTICES.md";
+export const OSS_TOTALS = { npm: 111, rust: 504 };
 
 export const OSS_GROUPS: OssGroup[] = [
   {
@@ -180,7 +182,7 @@ export const OSS_GROUPS: OssGroup[] = [
   {
     "id": "build",
     "title": "开发与构建工具",
-    "desc": "只在开发/构建/无障碍检查时使用，不随程序分发。",
+    "desc": "只在开发、构建、无障碍与基准检查时使用，不随正式版分发。",
     "items": [
       {
         "name": "vite",
@@ -223,6 +225,18 @@ export const OSS_GROUPS: OssGroup[] = [
         "version": "2.7.2",
         "license": "Apache-2.0 OR MIT",
         "url": "https://github.com/tauri-apps/tauri"
+      },
+      {
+        "name": "webview2-com",
+        "version": "0.39.1",
+        "license": "MIT",
+        "url": "https://github.com/wravery/webview2-rs"
+      },
+      {
+        "name": "windows",
+        "version": "0.62.2",
+        "license": "MIT OR Apache-2.0",
+        "url": "https://github.com/microsoft/windows-rs"
       }
     ]
   }

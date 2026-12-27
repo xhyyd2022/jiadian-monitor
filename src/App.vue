@@ -723,6 +723,13 @@ function applyThemeFromMaterials(name: string): void {
   goPage("home");
   void autoApplySelection();
 }
+/// 在线素材页「应用」：切到在线素材、选中该条目，并直接走“选择即应用”同一条路径
+function applyOnlineFromMaterials(id: string): void {
+  themeMode.value = "online";
+  onlineSelected.value = id;
+  goPage("home");
+  void autoApplySelection();
+}
 /// 当前设备尺寸对应的在线 URL；缺该尺寸的 URL 时是 null（此时「启动」禁用）
 const onlineUrl = computed(() => (onlineSel.value ? urlFor(onlineSel.value, selTag.value) : null));
 /// 在线模式下拉下方的一行提示：出错 / 缺尺寸 / 空列表都在这说清楚
@@ -1206,7 +1213,7 @@ const renderActive = computed(
   () => running.value || sessionView.value.state?.phase === "running" || sessionView.value.pending,
 );
 const runHint = computed(() => {
-  if (renderActive.value) return "停止";
+  if (renderActive.value) return "停止向小屏推送画面";
   if (renderMsg.value) return renderMsg.value;
   if (themeMode.value === "online") return onlineHint.value;
   if (!selected.value) return "先选一个主题";
@@ -1766,7 +1773,9 @@ onUnmounted(() => {
                   <template #header>
                     <div class="card-head">
                       <span class="card-title">主题与播放</span>
-                      <button type="button" class="head-link" @click="goPage('materials')">管理素材 ›</button>
+                      <el-button text class="devbar-btn detail head-link-btn" @click="goPage('materials')">
+                        <span>管理素材</span><Icon icon="line-md:chevron-right" />
+                      </el-button>
                     </div>
                   </template>
                   <el-radio-group
@@ -2044,6 +2053,7 @@ onUnmounted(() => {
             @imported="onMaterialImported"
             @go-home="goPage('home')"
             @apply-theme="applyThemeFromMaterials"
+            @apply-online="applyOnlineFromMaterials"
           />
           <SettingsPage v-show="page === 'settings'" :api-issue="!!apiIssue" @check-api="checkLocalApi" @show-api="apiDlg = true" />
         </div>
@@ -2336,6 +2346,16 @@ onUnmounted(() => {
   --el-button-text-color: var(--accent);
   --el-button-hover-text-color: var(--accent);
   color: var(--accent);
+}
+.devbar-btn.detail :deep(svg) {
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.devbar-btn.detail:hover :deep(svg) {
+  transform: translateX(2px);
+}
+.head-link-btn {
+  margin-left: auto;
+  flex: none;
 }
 .devbar-hint {
   flex: 0 1 auto;
@@ -2683,11 +2703,9 @@ button.run-badge {
   min-width: 74px;
   padding: 0 8px;
 }
-/* 停止按钮是危险样式，但浅色下 EP 的 danger 文字对比度只有 ~4.2:1，压深一档到 ≥4.5:1 */
+/* 停止按钮常态保对比度，悬停/按下沿用全局实心红底白字 */
 .run-action.el-button--danger {
   --el-button-text-color: color-mix(in srgb, var(--danger) 78%, var(--fg));
-  --el-button-hover-text-color: color-mix(in srgb, var(--danger) 90%, var(--fg));
-  --el-button-active-text-color: color-mix(in srgb, var(--danger) 90%, var(--fg));
 }
 .state-row {
   display: flex;

@@ -6,30 +6,28 @@
   版本号改这五处：package.json / package-lock.json / src-tauri/tauri.conf.json / src-tauri/Cargo.toml / src-tauri/Cargo.lock（必须一致）。
 -->
 
-## v1.1.4
+## v1.1.5
 
-本次相对 v1.1.3 重点打磨小白友好的界面文案、校验并修正技能文档与自检脚本、推进事件化与共享状态重构，并启用 `rust-lld` + `thin LTO` 提速构建。
+本次相对 v1.1.4 重点优化外观取色对比度与三层透明渲染、新增全局主题化悬停提示、统一在线与本地素材的表格风格与行内操作，并打磨双仓库增量推送脚本。
 
-### 界面与文案
+### 界面与视觉体验
 
-- 精简应用内文案、面向小白去术语化（硬件检测组件、系统网络组件、帧率采集与管理员权限提示、外设隐藏/暂不支持/排查步骤、主题配色风格与主题色、设置/素材/在线页说明）。
-- 重复操作提示收束，开发者接口与高级协议细节保留在折叠区。
+- 优化 Material 3 取色算法：语义色（`accent` / `danger` / `ok` / `warn`）改用和谐混色并按 WCAG 对比度约束保底（正文 `≥ 7.0:1`、次要文字 `≥ 4.8:1`、强调与语义色 `≥ 4.5:1`），浅色与深色模式统一保留主题色相（避免浅色卡片变成纯白）。
+- 实现「背景层 / UI 层 / 文字层」三层分离：背景图与纯色底板保持 100% 不透明，不透明度调节范围放宽至 `10%–100%` 且仅作用于 UI 表面（弹窗与下拉保底 `85%`），文字始终保持 100% 不透明。
+- 新增全局主题化悬停提示（`tooltip.ts`），接管原生 `title` 并统一 Element Plus tooltip 视觉风格。
+- 移除本地素材尺寸标签内的冗余警告标，并将警告标识悬停提示文案统一为「该素材采用了进阶数据」。
+- 在线素材列表样式完全对齐本地素材表格布局（`名称与描述 | 适用尺寸 | 操作`），并补齐「应用 + 编辑」双操作按钮（点击应用直接切到在线模式、选中条目并返回首页生效）。
+- 固定本地与在线素材「适用尺寸」列的 `V2` / `V1P` 双槽位，缺 `V2` 时 `V1P` 不再向左占位。
+- 细节打磨：单位设置 5 个下拉框统一等宽（`120px`）；首页「管理素材」与「设备详情」统一按钮样式、图标与右移微动效；「生成指引」双卡等高底齐；修复危险 `plain` 按钮（停止/删除）悬停红底暗字问题并改为深浅色均克制的柔和语义红底，同时将停止按钮悬停提示改为「停止向小屏推送画面」。
 
-### 架构与性能优化
+### 工具与发布脚本
 
-- `lhws-progress` 安装进度改用 Tauri v2 事件推送（释放锁后 `Emitter::emit`），前端 `useLhwsProgress.ts` 去除 300ms 常驻轮询并保留回退兜底与防竞态清理；`capabilities/default.json` 显式补充 `core:event:default`。
-- 新增共享组合式函数 `useThemes.ts`，统一 `App.vue` 与 `MaterialsPage.vue` 的 `list_themes` / `assets_dir` 状态；`onResized` 调试日志限为 `DEV`。
-- 新增安全 RAII 模块 `process_util.rs`（`ToolHelpSnapshot` 自动 `CloseHandle`），替换 `activity.rs`、`fps_window.rs`、`handoff.rs` 中 3 处重复的 `CreateToolhelp32Snapshot`。
-- `online.rs` 改用 `serde::Serialize` + `toml::to_string_pretty` 替换手写 TOML 序列化。
-- `pipeline.rs` 缓存 `FPS_FIELDS_JSON`（`LazyLock`），并将 `pull_js()` 的每秒 `scan()` 改为启动扫描 + `MutationObserver` 按需刷新。
-- 构建配置：启用自带 `rust-lld.exe` 链接器（`.cargo/config.toml`）、`[profile.release]` 改为 `lto = "thin"` + `codegen-units = 4`、dev 依赖启用 `opt-level = 2`。
-
-### 技能与自检脚本
-
-- 对照 `v1.1.4` 源码纠偏 `SKILL.md` 与参考文档（`10013` 错误码、`advanced-request` OR 过滤、FPS 权限与 `paused`、`pull_js()`/`fps_groups.js`、`GET /`/`/settings`/`/activity`、`A14` 汇总表、25 套内置主题与 `screenshot.py` 边界）。
-- `check_material.py` 修复 `--param` 解析 bug、合并 `--help` 扩展参数说明、消除重复读盘并替换为 `pathlib.Path.read_text`（保持 `sync_base.py --check` 为最新）。
-- `add_manifest.py` 改为 `pathlib.Path.read_text` 并复用已读取 HTML。
+- 打磨 `publish-public.ps1` 与 `publish-skills.ps1` 单次增量推送脚本：默认校验三处版本号一致、输出 `-DryRun` 改动统计与本地提交记录，并强制要求提供发布摘要后再提交。
+- 修复 `gen-third-party.mjs`：从 `package-lock.json` 补齐 35 个未安装可选平台包的许可证字段、启用去重排序并补全 `MPL-2.0` / `CDLA-Permissive-2.0` 说明；重新生成 `THIRD-PARTY-NOTICES.md`（`v1.0.3` → `v1.1.5`，111 个 npm 包与 504 个 Rust crate 无缺失），并在 `third-party.ts` 补齐可选依赖 `webview2-com` / `windows` 与完整计数。
+- 「关于 → 开源项目与许可」精简为三列对齐布局（`名称 | 许可证 | 主页`，前端隐藏版本号，完整版本号仍保留在 `THIRD-PARTY-NOTICES.md`），`MPL-2.0` 以琥珀色区分，展开栏与「查看完整清单」按钮风格统一并直达 GitHub 完整清单。
+- 统一全局动效曲线与节奏（`--ease-out` / `paneIn` 微缩放入场、tooltip 弹入、按钮按压反馈、表格行悬停过渡），「开源项目与许可」与「使用说明」改为平滑 CSS Grid 折叠展开动画（配 `:inert` 可访问性保护与旋转箭头）。
+- 更新 `build.ps1`：将 `LICENSE`、`MATERIALS-LICENSE.txt`、`THIRD-PARTY-NOTICES.md` 与 `licenses/` 一并同步到便携目录 `bin/`（此前仅打包进 zip）。
 
 ### 升级提示
 
-- 便携版：用新的 `jiadian-monitor-v1.1.4.zip` 覆盖到原目录即可；`settings.ini`、`activity.json` 与 `assets/` 中已有主题不会被删除，原设置保留。
+- 便携版：用新的 `jiadian-monitor-v1.1.5.zip` 覆盖到原目录即可；`settings.ini`、`activity.json` 与 `assets/` 中已有主题不会被删除，原设置保留。

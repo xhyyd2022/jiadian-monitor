@@ -26,7 +26,7 @@ import {
   uninstallLhwsState,
   type LhwsState,
 } from "../composables/useLhwsState";
-import { APP_LICENSE, APP_LICENSE_URL, NOTICES_FILE, OSS_GROUPS } from "../data/third-party";
+import { APP_LICENSE, APP_LICENSE_URL, NOTICES_FILE, NOTICES_URL, OSS_GROUPS, OSS_TOTALS } from "../data/third-party";
 import { paneIn } from "../motion";
 
 defineProps<{ apiIssue: boolean }>();
@@ -1022,7 +1022,7 @@ onUnmounted(() => {
             </div>
             <div class="row-ctl">
               <el-select
-                class="set-select w-sm"
+                class="set-select w-md"
                 :model-value="unitTemp"
                 aria-label="温度单位"
                 @change="setUnitTemp"
@@ -1113,31 +1113,51 @@ onUnmounted(() => {
           <button
             type="button"
             class="oss-toggle"
+            :class="{ open: ossOpen }"
             :aria-expanded="ossOpen"
             @click="ossOpen = !ossOpen"
           >
-            <Icon :icon="ossOpen ? 'line-md:chevron-up' : 'line-md:chevron-down'" class="oss-toggle-ic" />
+            <Icon icon="line-md:chevron-down" class="oss-toggle-ic" />
             <span class="oss-head-title">开源项目与许可</span>
-            <span class="oss-head-desc">共 {{ ossCount }} 项直接依赖</span>
-            <span class="oss-toggle-text">{{ ossOpen ? "收起" : "展开" }}</span>
+            <span class="oss-head-desc">共 {{ ossCount }} 项主要依赖</span>
+            <span class="oss-toggle-btn">{{ ossOpen ? "收起" : "展开" }}</span>
           </button>
           <p class="oss-note">
-            含 LibreHardwareService（MPL-2.0）与 Microsoft WebView2 Runtime；
-            完整传递依赖与许可证声明见程序目录下的 {{ NOTICES_FILE }}。
+            另含 LibreHardwareService（MPL-2.0）与 Microsoft WebView2 Runtime。
           </p>
-          <div v-show="ossOpen" class="oss-body">
-            <div v-for="g in OSS_GROUPS" :key="g.id" class="oss-group">
-            <div class="oss-group-title">
-              {{ g.title }}<span class="oss-group-desc">{{ g.desc }}</span>
-            </div>
-            <ul class="oss-list">
-              <li v-for="it in g.items" :key="g.id + ':' + it.name" class="oss-item">
-                <span class="oss-name" :title="it.name">{{ it.name }}</span>
-                <span class="oss-ver">{{ it.version }}</span>
-                <el-tag size="small" effect="plain" class="oss-lic">{{ it.license }}</el-tag>
-                <a v-if="it.url" class="oss-link" :title="it.url" @click="openUrl(it.url)">主页</a>
-              </li>
-              </ul>
+          <div class="oss-fold" :class="{ open: ossOpen }" :aria-hidden="!ossOpen" :inert="!ossOpen">
+            <div class="oss-fold-inner">
+              <div class="oss-body">
+                <div v-for="g in OSS_GROUPS" :key="g.id" class="oss-group">
+                  <div class="oss-group-title">
+                    {{ g.title }}<span class="oss-group-desc">{{ g.desc }}</span>
+                  </div>
+                  <ul class="oss-list">
+                    <li v-for="it in g.items" :key="g.id + ':' + it.name" class="oss-item">
+                      <span class="oss-name" :title="it.name">{{ it.name }}</span>
+                      <el-tag
+                        size="small"
+                        effect="plain"
+                        :type="it.license.includes('MPL') ? 'warning' : 'info'"
+                        class="oss-lic"
+                      >{{ it.license }}</el-tag>
+                      <a v-if="it.url" class="oss-link" :title="it.url" @click="openUrl(it.url)">主页</a>
+                      <span v-else></span>
+                    </li>
+                  </ul>
+                </div>
+                <div class="oss-more">
+                  <span>其余依赖（共 {{ OSS_TOTALS.npm }} 个前端包、{{ OSS_TOTALS.rust }} 个底层组件，含 MPL-2.0 / CDLA-Permissive-2.0 等）</span>
+                  <el-button
+                    size="small"
+                    class="oss-more-btn"
+                    :title="`${NOTICES_FILE}（本地程序目录亦有离线副本）`"
+                    @click="openUrl(NOTICES_URL)"
+                  >
+                    <Icon icon="line-md:list" /><span>查看完整清单</span>
+                  </el-button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1622,16 +1642,17 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   width: 100%;
-  min-height: 28px;
-  padding: 0 4px;
-  border: none;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
   border-radius: var(--r-ctl);
-  background: transparent;
+  background: color-mix(in srgb, var(--btn) 45%, transparent);
   color: var(--fg);
   font-size: 12.5px;
   font-weight: 600;
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 .oss-toggle:hover {
   background: var(--btn);
@@ -1644,21 +1665,51 @@ onUnmounted(() => {
   flex: none;
   color: var(--sub);
   font-size: 14px;
+  transition: transform var(--dur-mid) var(--ease-out);
 }
-.oss-toggle-text {
+.oss-toggle.open .oss-toggle-ic {
+  transform: rotate(180deg);
+}
+.oss-toggle-btn {
   margin-left: auto;
-  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--panel-bg);
+  color: var(--fg);
   font-size: 11px;
   font-weight: 500;
+  transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.oss-toggle:hover .oss-toggle-btn {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .oss-note {
-  margin: 2px 0 0 20px;
+  margin: 4px 0 0 8px;
   color: var(--sub);
   font-size: 11px;
   line-height: 1.5;
 }
+.oss-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 240ms var(--ease-out), opacity 180ms var(--ease-out);
+}
+.oss-fold.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.oss-fold-inner {
+  overflow: hidden;
+  min-height: 0;
+}
 .oss-body {
-  margin: 6px 0 0 20px;
+  margin: 8px 0 0 8px;
 }
 .oss-head-title {
   color: var(--fg);
@@ -1671,13 +1722,14 @@ onUnmounted(() => {
   line-height: 1.5;
 }
 .oss-group {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 .oss-group-title {
   color: var(--fg);
   font-size: 11.5px;
   font-weight: 600;
-  margin-bottom: 2px;
+  margin-bottom: 3px;
+  padding: 0 6px;
 }
 .oss-group-desc {
   margin-left: 6px;
@@ -1691,18 +1743,19 @@ onUnmounted(() => {
   list-style: none;
 }
 .oss-item {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 136px 34px;
   align-items: center;
-  gap: 8px;
-  min-height: 22px;
-  padding: 0 2px;
+  gap: 10px;
+  min-height: 24px;
+  padding: 0 6px;
   border-radius: var(--r-ctl);
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
 .oss-item:hover {
   background: var(--btn);
 }
 .oss-name {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1710,23 +1763,35 @@ onUnmounted(() => {
   color: var(--fg);
   font-size: 11.5px;
 }
-.oss-ver {
-  flex: none;
-  color: var(--sub);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-}
 .oss-lic {
-  flex: none;
-  height: 18px;
-  padding: 0 5px;
+  width: 100%;
+  justify-content: center;
+  height: 19px;
+  padding: 0 6px;
   font-size: 10px;
 }
 .oss-link {
-  flex: none;
+  text-align: right;
   color: var(--accent);
   font-size: 11px;
   cursor: pointer;
+}
+.oss-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 8px 6px 0;
+  border-top: 1px dashed var(--line);
+  color: var(--sub);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.oss-more-btn {
+  flex: none;
+  gap: 4px;
+  margin: 0;
 }
 .oss-link:hover {
   text-decoration: underline;

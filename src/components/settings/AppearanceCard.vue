@@ -368,17 +368,17 @@ const contrastWarn = computed(() => contrast.value < 4.5);
       </div>
 
       <div class="ap-row opacity-row">
-        <span class="ap-label" title="调整卡片背景透明度，文字不受影响">不透明度</span>
+        <span class="ap-label" title="只调 UI 层底色透明度；背景层（图片或纯色）与文字层都不受影响">不透明度</span>
         <div class="ap-content">
           <div class="op-line">
             <el-slider
               v-model="config.opacity"
-              :min="60"
+              :min="10"
               :max="100"
               :step="1"
               :show-tooltip="false"
               class="ap-slider"
-              aria-label="卡片不透明度"
+              aria-label="卡片背景不透明度"
             />
             <span class="ap-value">{{ config.opacity }}%</span>
           </div>
@@ -1219,7 +1219,7 @@ const contrastWarn = computed(() => contrast.value < 4.5);
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: var(--r-card);
-  background: color-mix(in srgb, var(--panel) calc(var(--ui-alpha) * 100%), transparent);
+  background: var(--panel-bg);
   backdrop-filter: blur(8px);
   color: var(--fg);
 }

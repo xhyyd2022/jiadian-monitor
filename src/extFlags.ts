@@ -20,5 +20,5 @@ export function extLabel(flags: ExtFlags | null | undefined): string {
 
 export function extTitle(flags: ExtFlags | null | undefined): string {
   const label = extLabel(flags);
-  return label ? `用了扩展功能：${label}` : "用了扩展功能";
+  return label ? `该素材采用了${label}` : "该素材采用了进阶数据";
 }

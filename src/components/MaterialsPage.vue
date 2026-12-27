@@ -30,6 +30,8 @@ const emit = defineEmits<{
   goHome: [];
   /** 选中某个已安装主题并回首页（App 若监听 @apply-theme，就用它做行内「应用」按钮） */
   applyTheme: [name: string];
+  /** 选中某个在线素材并回首页（App 若监听 @apply-online，就用它做行内「应用」按钮） */
+  applyOnline: [id: string];
 }>();
 
 /// App 是否接入了“去首页 / 应用主题”事件（由 App.vue 的 @go-home、@apply-theme 决定；
@@ -97,6 +99,16 @@ function variantLabel(v: ThemeVariant): string {
   if (v.tag === "v2") return "V2 320×240";
   if (v.width && v.height) return `${v.width}×${v.height}`;
   return "任意尺寸";
+}
+
+function v2Variant(t: Theme): ThemeVariant | undefined {
+  return t.variants.find((v) => v.tag === "v2");
+}
+function v1pVariant(t: Theme): ThemeVariant | undefined {
+  return t.variants.find((v) => v.tag === "v1p");
+}
+function otherVariants(t: Theme): ThemeVariant[] {
+  return t.variants.filter((v) => v.tag !== "v2" && v.tag !== "v1p");
 }
 
 /// 行内副信息：已安装 + 尺寸摘要（真实 list_themes 数据，不推测“运行中”）。
@@ -269,21 +281,37 @@ watch(tab, async () => {
                   </span>
                 </div>
                 <div class="theme-sizes">
+                  <template v-if="v2Variant(t) || v1pVariant(t)">
+                    <span class="size-slot">
+                      <el-tag
+                        v-if="v2Variant(t)"
+                        size="small"
+                        effect="plain"
+                        type="warning"
+                      >
+                        {{ variantLabel(v2Variant(t)!) }}
+                      </el-tag>
+                    </span>
+                    <span class="size-slot">
+                      <el-tag
+                        v-if="v1pVariant(t)"
+                        size="small"
+                        effect="plain"
+                        type="success"
+                      >
+                        {{ variantLabel(v1pVariant(t)!) }}
+                      </el-tag>
+                    </span>
+                  </template>
                   <el-tag
-                    v-for="v in t.variants"
+                    v-for="v in otherVariants(t)"
                     :key="v.page"
                     size="small"
                     effect="plain"
-                    :type="v.tag === 'v1p' ? 'success' : v.tag === 'v2' ? 'warning' : 'info'"
+                    type="info"
+                    class="size-extra"
                   >
                     {{ variantLabel(v) }}
-                    <Icon
-                      v-if="hasExt(v)"
-                      icon="line-md:alert"
-                      class="adv-flag in-tag"
-                      :title="extTitle(v)"
-                      aria-label="警告标志：使用扩展功能"
-                    />
                   </el-tag>
                 </div>
                 <div class="theme-acts">
@@ -333,7 +361,7 @@ watch(tab, async () => {
 
       <!-- ============ 在线素材（内嵌 OnlinePage） ============ -->
       <el-tab-pane label="在线素材" name="online">
-        <OnlinePage />
+        <OnlinePage @apply-online="(id) => emit('applyOnline', id)" />
       </el-tab-pane>
 
       <!-- ============ 生成指引：提示词 + 尺寸/文件结构 + 使用步骤 ============ -->
@@ -539,7 +567,7 @@ watch(tab, async () => {
 .theme-thead,
 .theme-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 190px 92px;
+  grid-template-columns: minmax(0, 1fr) 196px 92px;
   align-items: center;
   gap: var(--sp-3);
   padding: 0 10px;
@@ -565,6 +593,7 @@ watch(tab, async () => {
   padding-top: 5px;
   padding-bottom: 5px;
   border-bottom: 1px solid var(--line);
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
 .theme-row:last-child {
   border-bottom: none;
@@ -596,11 +625,20 @@ watch(tab, async () => {
   white-space: nowrap;
 }
 .theme-sizes {
-  display: flex;
+  display: grid;
+  grid-template-columns: 92px 100px;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  overflow: hidden;
+}
+.size-slot {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.size-extra {
+  grid-column: 1 / -1;
+  justify-self: start;
 }
 .theme-sizes :deep(.el-tag) {
   flex: none;
@@ -665,7 +703,7 @@ watch(tab, async () => {
   padding: 4px 12px;
   border: 1px solid var(--line);
   border-radius: var(--r-card);
-  background: color-mix(in srgb, var(--panel) calc(var(--ui-alpha) * 100%), transparent);
+  background: var(--panel-bg);
   color: var(--fg);
   text-align: left;
   cursor: pointer;
@@ -726,12 +764,17 @@ watch(tab, async () => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--sp-4);
-  align-items: start;
+  align-items: stretch;
 }
 .guide-grid :deep(.el-card) {
+  display: flex;
+  flex-direction: column;
   margin: 0;
 }
 .guide-grid :deep(.el-card__body) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
   padding: 7px 10px 9px;
 }
 .prompt-box {
@@ -803,7 +846,8 @@ watch(tab, async () => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--sp-2);
-  margin: 8px 0 2px;
+  margin: auto 0 2px;
+  padding-top: 8px;
 }
 .quick :deep(.el-button) {
   width: 100%;
@@ -833,9 +877,5 @@ code.path {
   color: var(--warn);
   font-size: 12px;
   vertical-align: -2px;
-}
-.adv-flag.in-tag {
-  margin-left: 5px;
-  vertical-align: -1px;
 }
 </style>

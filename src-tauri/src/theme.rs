@@ -237,7 +237,7 @@ impl ThemeConfig {
         }
         self.image_x = self.image_x.min(100);
         self.image_y = self.image_y.min(100);
-        self.opacity = self.opacity.clamp(60, 100);
+        self.opacity = self.opacity.clamp(10, 100);
         clean_palette(&mut self.dark);
         clean_palette(&mut self.light);
         self
@@ -429,13 +429,13 @@ mod tests {
         cfg.dark.bg = "#ABCDEF".into();
         cfg.dark.fg = "not-a-color".into();
         cfg.image_fit = "bad".into();
-        cfg.opacity = 10;
+        cfg.opacity = 5;
         cfg.image = "..\\evil.png".into();
         let cfg = cfg.sanitized();
         assert_eq!(cfg.dark.bg, "#abcdef");
         assert_eq!(cfg.dark.fg, "");
         assert_eq!(cfg.image_fit, "cover");
-        assert_eq!(cfg.opacity, 60);
+        assert_eq!(cfg.opacity, 10);
         assert_eq!(cfg.image, "");
         let text = toml::to_string_pretty(&cfg).unwrap();
         let back: ThemeConfig = toml::from_str(&text).unwrap();

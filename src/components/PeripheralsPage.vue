@@ -837,7 +837,7 @@ onUnmounted(() => {
   padding: 6px 12px;
   border: 1px solid var(--line);
   border-radius: var(--r-card);
-  background: color-mix(in srgb, var(--panel) calc(var(--ui-alpha) * 100%), transparent);
+  background: var(--panel-bg);
 }
 .pd-strip-main {
   display: flex;
@@ -1327,7 +1327,7 @@ onUnmounted(() => {
 .pd-fold {
   border: 1px solid var(--line);
   border-radius: var(--r-card);
-  background: color-mix(in srgb, var(--panel) calc(var(--ui-alpha) * 100%), transparent);
+  background: var(--panel-bg);
   overflow: hidden;
 }
 .pd-fold-head {

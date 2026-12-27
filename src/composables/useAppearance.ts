@@ -4,6 +4,8 @@ import { ElMessageBox } from "element-plus";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   argbFromHex,
+  Blend,
+  Contrast,
   hexFromArgb,
   Hct,
   MaterialDynamicColors,
@@ -179,16 +181,22 @@ function hex(argb: number): string {
 }
 
 function accentOn(hexColor: string): string {
-  const n = Number.parseInt(hexColor.slice(1), 16);
-  const r = (n >> 16) & 255;
-  const g = (n >> 8) & 255;
-  const b = n & 255;
-  const lin = (c: number) => {
-    const s = c / 255;
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  };
-  const lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-  return lum >= 0.18 ? "#08111c" : "#ffffff";
+  const tone = Hct.fromInt(argbFromHex(hexColor)).tone;
+  const darkTextTone = Hct.fromInt(argbFromHex("#08111c")).tone;
+  const lightTextTone = 100;
+  return Contrast.ratioOfTones(tone, darkTextTone) >= Contrast.ratioOfTones(tone, lightTextTone)
+    ? "#08111c"
+    : "#ffffff";
+}
+
+/** 保持色相与色度，按 HCT Tone 调整明度以确保相对底色的对比度达标。 */
+function ensureContrast(fgArgb: number, bgTone: number, minRatio: number, dark: boolean): string {
+  const hct = Hct.fromInt(fgArgb);
+  if (Contrast.ratioOfTones(hct.tone, bgTone) >= minRatio) return hex(fgArgb);
+  const targetTone = dark
+    ? Contrast.lighterUnsafe(bgTone, minRatio)
+    : Contrast.darkerUnsafe(bgTone, minRatio);
+  return hex(Hct.from(hct.hue, hct.chroma, targetTone).toInt());
 }
 
 const COLOR_VARS: Record<keyof Palette, string> = {
@@ -222,7 +230,8 @@ function applyAppearance(): void {
     else root.style.removeProperty(cssVar);
   }
   root.style.setProperty("--on-accent", accentOn(isHex(p.accent) ? p.accent : "#619aff"));
-  root.style.setProperty("--ui-alpha", String(config.opacity / 100));
+  const alpha = Math.max(10, Math.min(100, Number(config.opacity) || 94)) / 100;
+  root.style.setProperty("--ui-alpha", String(alpha));
   root.style.setProperty("--app-bg-image", imageUrl.value ? `url("${imageUrl.value}")` : "none");
   root.style.setProperty("--app-bg-size", bgSize(config.imageFit));
   root.style.setProperty("--app-bg-position", `${config.imageX}% ${config.imageY}%`);
@@ -231,24 +240,38 @@ function applyAppearance(): void {
 }
 
 function paletteFrom(seed: string, dark: boolean, algorithm: AlgorithmId): Palette {
-  const scheme = new SCHEMES[algorithm](Hct.fromInt(argbFromHex(seed)), dark, 0);
+  const seedArgb = argbFromHex(seed);
+  const scheme = new SCHEMES[algorithm](Hct.fromInt(seedArgb), dark, 0);
   const c = new MaterialDynamicColors();
-  const tone = (role: { getArgb(s: DynamicScheme): number }): string => hex(role.getArgb(scheme));
+  const argb = (role: { getArgb(s: DynamicScheme): number }): number => role.getArgb(scheme);
+  const tone = (role: { getArgb(s: DynamicScheme): number }): string => hex(argb(role));
+
+  // 深/浅模式统一保留 M3 surface 色阶：浅色不用 surfaceContainerLowest（Tone 100 纯白，会丢失主题色相）。
+  const bgArgb = argb(c.background());
+  const sideArgb = argb(c.surfaceContainerLow());
+  const panelArgb = argb(c.surfaceContainer());
+  const panelTone = Hct.fromInt(panelArgb).tone;
+
+  // 语义色：单色模式保持经典红/绿/黄辨识度，其余算法用 Blend.harmonize 温和靠拢主题色相。
+  const rawOk = argbFromHex(dark ? DARK_DEFAULT.ok : LIGHT_DEFAULT.ok);
+  const rawWarn = argbFromHex(dark ? DARK_DEFAULT.warn : LIGHT_DEFAULT.warn);
+  const rawDanger = argb(c.error());
+  const harmonize = (color: number) =>
+    algorithm === "monochrome" ? color : Blend.harmonize(color, seedArgb);
+
   return {
-    // 用 M3 的 surface 分层而不是纯黑+纯灰：层级看得出，又不会太生硬。
-    bg: tone(c.background()),
-    side: tone(c.surfaceContainerLow()),
-    panel: tone(c.surfaceContainer()),
-    line: tone(c.outlineVariant()),
-    fg: tone(c.onBackground()),
-    sub: tone(c.onSurfaceVariant()),
-    accent: tone(c.primary()),
+    bg: hex(bgArgb),
+    side: hex(sideArgb),
+    panel: hex(panelArgb),
+    line: ensureContrast(argb(c.outlineVariant()), panelTone, dark ? 1.5 : 1.35, dark),
+    fg: ensureContrast(argb(c.onBackground()), panelTone, 7.0, dark),
+    sub: ensureContrast(argb(c.onSurfaceVariant()), panelTone, 4.8, dark),
+    accent: ensureContrast(argb(c.primary()), panelTone, 4.5, dark),
     button: tone(c.surfaceContainerHigh()),
     buttonHover: tone(c.surfaceContainerHighest()),
-    // 危险/成功/警告保持语义稳定，不跟着种子色偏色。
-    danger: tone(c.error()),
-    ok: dark ? DARK_DEFAULT.ok : LIGHT_DEFAULT.ok,
-    warn: dark ? DARK_DEFAULT.warn : LIGHT_DEFAULT.warn,
+    danger: ensureContrast(harmonize(rawDanger), panelTone, 4.5, dark),
+    ok: ensureContrast(harmonize(rawOk), panelTone, 4.5, dark),
+    warn: ensureContrast(harmonize(rawWarn), panelTone, 4.5, dark),
   };
 }
 

@@ -4,6 +4,12 @@ import { Icon } from "@iconify/vue";
 import { hasExt, extTitle } from "../extFlags";
 import { ElButton, ElCard, ElForm, ElFormItem, ElInput, ElTag } from "element-plus";
 import { useOnline, usesAdvanced, type OnlineSource } from "../composables/useOnline";
+import { paneIn } from "../motion";
+
+const emit = defineEmits<{
+  /** 选中某个在线素材并回首页应用 */
+  applyOnline: [id: string];
+}>();
 
 // 在线素材：内嵌在「素材 → 在线素材」单层标签里。
 // 列表态只显示工具栏 + 列表（或空态）+ 折叠使用说明；编辑态整页切换成表单，
@@ -118,6 +124,7 @@ watch(view, (mode) => {
   }
   void nextTick(() => {
     if (mode !== view.value || !rootEl.value?.getClientRects().length) return;
+    paneIn(rootEl.value, 4);
     if (mode === 'edit') return titleInput.value?.focus();
     const list = listEl.value;
     if (list) list.scrollTop = returnScroll;
@@ -312,10 +319,14 @@ async function openFolder(): Promise<void> {
   }
 }
 
-/// 描述在列表里只显示第一行（多行描述把行高撑乱）
+/// 描述在列表里只显示第一行（留空时不占副行，保持和本地素材一样清爽）
 function firstLine(value: string): string {
-  const line = value.split(/\r?\n/)[0]?.trim() || "";
-  return line || "（无描述）";
+  return value.split(/\r?\n/)[0]?.trim() || "";
+}
+
+/// 行内「应用」：选中该在线素材并跳回首页（由 App 的 @apply-online 完成选择+切页）
+function applySource(s: OnlineSource): void {
+  emit("applyOnline", s.id);
 }
 
 onMounted(() => {
@@ -362,41 +373,80 @@ onUnmounted(() => {
             <p v-if="listMsg || error" class="msg" :class="{ bad: listBad || !!error, ok: !listBad && !error && !!listMsg }">
               {{ error && listMsg && !listBad ? `${listMsg}，但列表刷新失败，请手动刷新` : listMsg || error }}
             </p>
-            <div ref="listEl" class="online-list">
-              <button
-                v-for="s in sources"
-                :key="s.id"
-                type="button"
-                class="online-item" :data-id="s.id"
-                :disabled="loading"
-                :title="`点击编辑 ${s.id}.toml`"
-                @click="startEdit(s)"
-              >
-                <span class="oi-body">
-                  <span class="oi-title">
-                    {{ s.title }}
-                    <Icon
-                      v-if="hasExt({ advanced: usesAdvanced(s.advanced) })"
-                      icon="line-md:alert"
-                      class="adv-flag"
-                      :title="extTitle({ advanced: usesAdvanced(s.advanced) })"
-                      aria-label="警告标志：使用扩展功能"
-                    />
-                  </span>
-                  <span class="oi-desc">{{ firstLine(s.description) }}</span>
-                </span>
-                <span class="oi-tags">
-                  <el-tag size="small" :type="s.url_v1p ? 'success' : 'info'" effect="plain">
-                    <Icon :icon="s.url_v1p ? 'line-md:confirm-circle' : 'line-md:minus'" class="oi-tag-ic" />
-                    {{ s.url_v1p ? "V1P 已配置" : "V1P 未配置" }}
-                  </el-tag>
-                  <el-tag size="small" :type="s.url_v2 ? 'success' : 'info'" effect="plain">
-                    <Icon :icon="s.url_v2 ? 'line-md:confirm-circle' : 'line-md:minus'" class="oi-tag-ic" />
-                    {{ s.url_v2 ? "V2 已配置" : "V2 未配置" }}
-                  </el-tag>
-                </span>
-                <span class="oi-edit"><Icon icon="line-md:edit" /><span>编辑</span></span>
-              </button>
+            <div class="online-table">
+              <div class="online-thead" aria-hidden="true">
+                <span>名称与描述</span>
+                <span>适用尺寸</span>
+                <span class="th-act">操作</span>
+              </div>
+              <div ref="listEl" class="online-list">
+                <div
+                  v-for="s in sources"
+                  :key="s.id"
+                  class="online-row"
+                >
+                  <div class="oi-body" :title="`${s.title} · ${s.id}.toml`">
+                    <span class="oi-title">
+                      {{ s.title }}
+                      <Icon
+                        v-if="hasExt({ advanced: usesAdvanced(s.advanced) })"
+                        icon="line-md:alert"
+                        class="adv-flag"
+                        :title="extTitle({ advanced: usesAdvanced(s.advanced) })"
+                        aria-label="警告标志：该素材采用了进阶数据"
+                      />
+                    </span>
+                    <span v-if="firstLine(s.description)" class="oi-desc">{{ firstLine(s.description) }}</span>
+                  </div>
+                  <div class="oi-tags">
+                    <span class="size-slot">
+                      <el-tag
+                        v-if="s.url_v2"
+                        size="small"
+                        type="warning"
+                        effect="plain"
+                        :title="s.url_v2"
+                      >
+                        V2 320×240
+                      </el-tag>
+                    </span>
+                    <span class="size-slot">
+                      <el-tag
+                        v-if="s.url_v1p"
+                        size="small"
+                        type="success"
+                        effect="plain"
+                        :title="s.url_v1p"
+                      >
+                        V1P 320×170
+                      </el-tag>
+                    </span>
+                  </div>
+                  <div class="oi-acts">
+                    <el-button
+                      text
+                      class="act-apply"
+                      :disabled="loading"
+                      :title="`选中「${s.title}」并回首页应用`"
+                      :aria-label="`应用在线素材 ${s.title}`"
+                      @click="applySource(s)"
+                    >
+                      <Icon icon="line-md:play" /><span>应用</span>
+                    </el-button>
+                    <el-button
+                      text
+                      class="online-item act-edit"
+                      :data-id="s.id"
+                      :disabled="loading"
+                      :title="`编辑「${s.title}」（${s.id}.toml）`"
+                      :aria-label="`编辑在线素材 ${s.title}`"
+                      @click="startEdit(s)"
+                    >
+                      <Icon icon="line-md:edit" />
+                    </el-button>
+                  </div>
+                </div>
+              </div>
             </div>
           </template>
 
@@ -432,14 +482,16 @@ onUnmounted(() => {
           <span class="help-sub">在线页面如何被首页使用、缺失尺寸与数据来源</span>
           <span class="chev" aria-hidden="true">›</span>
         </button>
-        <div v-show="helpOpen" id="online-help-body" class="help-body">
-          <ol class="notes">
-            <li>V1P（320×170）和 V2（320×240）各填一个网址，只填一个也可以。</li>
-            <li>保存后去「首页」，切到「在线素材」选中就能显示。</li>
-            <li>在线网页需要自己读取电脑数据（<code>http://127.0.0.1:8766</code>）。</li>
-            <li>只添加你信任的网址，不要填带账号密码的链接。</li>
-            <li>如果你手动改了 <code>online/</code> 里的文件，点「刷新」即可更新。</li>
-          </ol>
+        <div class="help-fold-grid" :aria-hidden="!helpOpen" :inert="!helpOpen">
+          <div id="online-help-body" class="help-body">
+            <ol class="notes">
+              <li>V1P（320×170）和 V2（320×240）各填一个网址，只填一个也可以。</li>
+              <li>保存后去「首页」，切到「在线素材」选中就能显示。</li>
+              <li>在线网页需要自己读取电脑数据（<code>http://127.0.0.1:8766</code>）。</li>
+              <li>只添加你信任的网址，不要填带账号密码的链接。</li>
+              <li>如果你手动改了 <code>online/</code> 里的文件，点「刷新」即可更新。</li>
+            </ol>
+          </div>
         </div>
       </section>
     </template>
@@ -608,7 +660,7 @@ onUnmounted(() => {
   font-variant-numeric: tabular-nums;
 }
 
-/* ---------- 列表 ---------- */
+/* ---------- 列表（与本地素材 theme-table 风格一致） ---------- */
 .online-card {
   flex: 0 1 auto;
   min-height: 200px;
@@ -631,7 +683,7 @@ onUnmounted(() => {
 }
 .list-hint {
   flex: none;
-  margin: 0 0 4px;
+  margin: 0 0 6px;
   color: var(--sub);
   font-size: 11.5px;
   line-height: 1.5;
@@ -651,41 +703,53 @@ onUnmounted(() => {
 .msg.ok {
   color: var(--ok);
 }
+.online-table {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  overflow: hidden;
+}
+.online-thead,
+.online-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 196px 92px;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 0 10px;
+}
+.online-thead {
+  flex: none;
+  height: 26px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--btn) 60%, transparent);
+  color: var(--sub);
+  font-size: 11.5px;
+}
+.th-act {
+  text-align: right;
+}
 .online-list {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  padding: 2px 2px 2px 0;
 }
-.online-item {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  width: 100%;
+.online-row {
   min-height: 44px;
-  padding: 5px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-ctl);
-  background: transparent;
-  color: var(--fg);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.12s ease, background 0.12s ease;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--line);
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
-.online-item:hover {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+.online-row:last-child {
+  border-bottom: none;
+}
+.online-row:hover {
   background: color-mix(in srgb, var(--btn) 55%, transparent);
 }
-.online-item:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
 .oi-body {
-  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -693,43 +757,56 @@ onUnmounted(() => {
 }
 .oi-title {
   color: var(--fg);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
+  line-height: 1.25;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .oi-desc {
   color: var(--sub);
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .oi-tags {
-  flex: none;
-  display: flex;
+  display: grid;
+  grid-template-columns: 92px 100px;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+}
+.size-slot {
+  display: flex;
+  align-items: center;
+  min-width: 0;
 }
 .oi-tags :deep(.el-tag) {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-.oi-tag-ic {
-  font-size: 11px;
-}
-.oi-edit {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--sub);
-  font-size: 11.5px;
 }
-.online-item:hover .oi-edit {
+.oi-acts {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.oi-acts :deep(.el-button) {
+  margin: 0;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 5px;
+}
+.act-apply {
   color: var(--accent);
+}
+.act-edit {
+  color: var(--sub);
+}
+.act-edit:hover {
+  color: var(--fg);
 }
 
 /* 空态：居中标题 + 一句说明 + 主按钮 */
@@ -767,7 +844,7 @@ onUnmounted(() => {
   flex: none;
   border: 1px solid var(--line);
   border-radius: var(--r-card);
-  background: color-mix(in srgb, var(--panel) calc(var(--ui-alpha) * 100%), transparent);
+  background: var(--panel-bg);
   overflow: hidden;
 }
 .help-head {
@@ -818,14 +895,31 @@ onUnmounted(() => {
   font-size: 16px;
   line-height: 1;
   transform: rotate(90deg);
-  transition: transform 0.12s ease;
+  transition: transform var(--dur-mid) var(--ease-out);
 }
 .help-fold.open .chev {
   transform: rotate(-90deg);
 }
+.help-fold-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 220ms var(--ease-out), opacity 160ms var(--ease-out);
+}
+.help-fold.open .help-fold-grid {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
 .help-body {
+  overflow: hidden;
+  min-height: 0;
+  padding: 0 12px 0 39px;
+  border-top: 1px dashed transparent;
+  transition: padding var(--dur-mid) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.help-fold.open .help-body {
   padding: 2px 12px 10px 39px;
-  border-top: 1px dashed var(--line);
+  border-top-color: var(--line);
 }
 .notes {
   margin: 6px 0 0;
@@ -964,7 +1058,7 @@ onUnmounted(() => {
   flex: none;
   padding: 6px 12px 10px;
   border-top: 1px solid var(--line);
-  background: color-mix(in srgb, var(--panel) calc(var(--ui-alpha) * 100%), transparent);
+  background: var(--panel-bg);
 }
 .form-foot .msg {
   margin: 0 0 2px;

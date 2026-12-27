@@ -20,8 +20,11 @@
   --ok: #34d399;
   --warn: #fbbf24;
 
-  /* 外观设置会覆盖这些变量 */
+  /* 外观设置会覆盖这些变量；三层分离：背景层（.app-bg）始终不透明，UI 层走 *-bg，文字层始终不透明 */
   --ui-alpha: 0.94;
+  --panel-bg: color-mix(in srgb, var(--panel) calc(var(--ui-alpha) * 100%), transparent);
+  --side-bg: color-mix(in srgb, var(--side) calc(var(--ui-alpha) * 100%), transparent);
+  --btn-bg: color-mix(in srgb, var(--btn) calc(var(--ui-alpha) * 100%), transparent);
   --app-bg-image: none;
   --app-bg-size: cover;
   --app-bg-position: center;
@@ -40,6 +43,10 @@
   --sp-4: 10px;
   --sp-5: 12px;
   --sp-6: 16px;
+  /* 统一动效节奏：短促快停，全部走合成器属性 */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 130ms;
+  --dur-mid: 200ms;
 
   /* Element Plus 主题映射 */
   --el-color-primary: var(--accent);
@@ -341,7 +348,7 @@ html.theme-switching *::after {
   position: absolute;
   inset: 0;
   background: color-mix(in srgb, var(--bg) 78%, transparent);
-  opacity: calc(var(--app-bg-veil) + 0.06);
+  opacity: var(--app-bg-veil);
   pointer-events: none;
 }
 .titlebar,
@@ -360,7 +367,7 @@ html.theme-switching *::after {
   justify-content: space-between;
   padding: 0 6px 0 12px;
   border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--side) calc(var(--ui-alpha) * 100%), transparent);
+  background: var(--side-bg);
   backdrop-filter: blur(14px);
 }
 .tb-brand {
@@ -433,7 +440,7 @@ html.theme-switching *::after {
   gap: 4px;
   padding: 8px 4px 8px;
   border-right: 1px solid var(--line);
-  background: color-mix(in srgb, var(--side) calc(var(--ui-alpha) * 100%), transparent);
+  background: var(--side-bg);
   backdrop-filter: blur(14px);
 }
 .side-nav {
@@ -460,7 +467,7 @@ html.theme-switching *::after {
   color: var(--sub);
   font-size: 11px;
   cursor: pointer;
-  transition: background 0.12s, color 0.12s;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 .side-btn svg {
   font-size: 18px;
@@ -483,14 +490,18 @@ html.theme-switching *::after {
   border-radius: 0 3px 3px 0;
   background: var(--accent);
   transform: translateY(calc(var(--nav-index) * (var(--nav-height) + var(--nav-gap))));
-  transition: transform 180ms cubic-bezier(.2,.7,.2,1);
+  transition: transform var(--dur-mid) var(--ease-out);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .side-btn svg { transition: transform 140ms ease-out; }
+  .side-btn svg { transition: transform var(--dur-mid) var(--ease-out); }
   .side-btn:hover svg { transform: translateY(-1px); }
   .side-btn:active svg { transform: scale(.92); }
+  .workspace .el-button:not(:disabled, .is-disabled, .is-loading) {
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 90ms var(--ease-out), translate 90ms var(--ease-out);
+  }
   .workspace .el-button:not(:disabled, .is-disabled, .is-loading):active {
     translate: 0 1px;
+    transform: scale(0.985);
     transition-duration: 65ms;
   }
 }
@@ -661,11 +672,22 @@ textarea,
   -webkit-user-select: text;
 }
 
-/* 浅色下 danger plain 按钮（如「停止」）默认 #dc2626 在 #fef0f0 上只有 4.35:1 */
+/* danger plain 按钮（如「停止 / 删除」）：跟随主题柔和语义色，悬停/按下适度加深底色，不刺眼 */
+.el-button--danger.is-plain {
+  --el-button-text-color: color-mix(in srgb, var(--danger) 82%, var(--fg));
+  --el-button-bg-color: color-mix(in srgb, var(--danger) 12%, var(--panel));
+  --el-button-border-color: color-mix(in srgb, var(--danger) 36%, var(--panel));
+  --el-button-hover-text-color: color-mix(in srgb, var(--danger) 88%, var(--fg));
+  --el-button-hover-bg-color: color-mix(in srgb, var(--danger) 24%, var(--panel));
+  --el-button-hover-border-color: color-mix(in srgb, var(--danger) 62%, var(--panel));
+  --el-button-active-text-color: color-mix(in srgb, var(--danger) 94%, var(--fg));
+  --el-button-active-bg-color: color-mix(in srgb, var(--danger) 32%, var(--panel));
+  --el-button-active-border-color: var(--danger);
+}
 :root.light .el-button--danger.is-plain {
   --el-button-text-color: #b42318;
-  --el-button-hover-text-color: #b42318;
-  --el-button-active-text-color: #b42318;
+  --el-button-hover-text-color: #991b1b;
+  --el-button-active-text-color: #7f1d1d;
 }
 
 /* tooltip 只做展示，不参与点击命中：避免快速移动/连点时提示浮层挡住旁边的按钮。
@@ -673,6 +695,46 @@ textarea,
    必须排除，否则下拉面板 pointer-events:none，表现为“展开了但选项点不了”。 */
 .el-popper[role="tooltip"]:not(.el-select__popper):not(.el-dropdown__popper):not(.el-cascader__dropdown) {
   pointer-events: none;
+  padding: 5px 9px;
+  max-width: 280px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: color-mix(in srgb, var(--panel) calc(max(var(--ui-alpha), 0.90) * 100%), transparent);
+  backdrop-filter: blur(14px) saturate(1.08);
+  color: var(--fg);
+  font-size: 11.5px;
+  line-height: 1.45;
+  box-shadow: 0 8px 24px color-mix(in srgb, #000 32%, transparent);
+}
+.el-popper[role="tooltip"]:not(.el-select__popper):not(.el-dropdown__popper):not(.el-cascader__dropdown) .el-popper__arrow::before {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--panel) calc(max(var(--ui-alpha), 0.90) * 100%), transparent);
+}
+
+/* 全局主题化悬停提示（接管原生 title，见 src/tooltip.ts） */
+.app-tooltip {
+  position: fixed;
+  z-index: 4000;
+  max-width: 280px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: color-mix(in srgb, var(--panel) calc(max(var(--ui-alpha), 0.90) * 100%), transparent);
+  backdrop-filter: blur(14px) saturate(1.08);
+  color: var(--fg);
+  font-size: 11.5px;
+  line-height: 1.45;
+  word-break: break-word;
+  white-space: pre-line;
+  box-shadow: 0 8px 24px color-mix(in srgb, #000 32%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px) scale(0.97);
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+.app-tooltip.is-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
 }
 
 /* ---------------- Element Plus 统一尺寸 ---------------- */
@@ -744,7 +806,7 @@ textarea,
   min-height: 28px;
   padding: 2px 8px;
   border-radius: var(--r-ctl);
-  background: var(--btn);
+  background: var(--btn-bg);
   box-shadow: 0 0 0 1px var(--line) inset;
   font-size: 12px;
 }
@@ -757,7 +819,8 @@ textarea,
 .el-popper.is-light {
   border: 1px solid var(--line);
   border-radius: var(--r-pop);
-  background: var(--panel);
+  background: color-mix(in srgb, var(--panel) calc(max(var(--ui-alpha), 0.85) * 100%), transparent);
+  backdrop-filter: blur(16px);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
 }
 .el-select-dropdown__item {
@@ -775,7 +838,7 @@ textarea,
 .el-input__wrapper {
   min-height: 28px;
   border-radius: var(--r-ctl);
-  background: var(--btn);
+  background: var(--btn-bg);
   box-shadow: 0 0 0 1px var(--line) inset;
 }
 .el-input__wrapper.is-focus {
@@ -783,7 +846,7 @@ textarea,
 }
 .el-textarea__inner {
   border-radius: var(--r-ctl);
-  background: var(--btn);
+  background: var(--btn-bg);
   box-shadow: 0 0 0 1px var(--line) inset;
   font-size: 12px;
 }
@@ -825,7 +888,7 @@ textarea,
   --el-card-border-color: var(--line);
   --el-card-border-radius: var(--r-card);
   --el-card-padding: 8px 10px;
-  background: color-mix(in srgb, var(--panel) calc(var(--ui-alpha) * 100%), transparent);
+  background: var(--panel-bg);
   border: 1px solid var(--line);
   border-radius: var(--r-card);
   box-shadow: 0 1px 2px color-mix(in srgb, #000 12%, transparent);
@@ -841,8 +904,9 @@ textarea,
   padding: 9px 12px 10px;
 }
 .el-dialog {
-  --el-dialog-bg-color: var(--panel);
+  --el-dialog-bg-color: color-mix(in srgb, var(--panel) calc(max(var(--ui-alpha), 0.85) * 100%), transparent);
   --el-dialog-padding-primary: 14px;
+  backdrop-filter: blur(16px);
   border-radius: var(--r-pop);
   border: 1px solid var(--line);
 }
